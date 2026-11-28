@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Joy Messenger</title>
+    <meta name="description" content="Ứng dụng nhắn tin tức thì tối giản đơn sắc, hỗ trợ trò chuyện cá nhân và nhóm riêng tư." />
+    <meta property="og:title" content="Joy Messenger" />
+    <meta property="og:description" content="Ứng dụng nhắn tin tức thì tối giản đơn sắc, hỗ trợ trò chuyện cá nhân và nhóm riêng tư." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#0A0A0A" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Joy" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('joy_theme') || 'dark';
+          var isDark =
+            pref === 'dark' ||
+            (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', isDark);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#0A0A0A' : '#FFFFFF');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-[#FFFFFF] text-[#111111] dark:bg-[#0A0A0A] dark:text-[#F5F5F5] antialiased selection:bg-neutral-300 dark:selection:bg-neutral-700">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

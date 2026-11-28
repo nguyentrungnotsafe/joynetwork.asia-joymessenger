@@ -1,0 +1,252 @@
+{
+  "entities": {
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic unique @username reservation mapping lowercase normalized username to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-facing Joy Messenger profile keyed by Firebase Auth UID. Contains zero PII (no email).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarUrl": { "type": ["string", "null"] },
+        "showOnlineStatus": { "type": "boolean" },
+        "hideNotificationPreviews": { "type": "boolean" },
+        "lastSeenAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "bio",
+        "avatarUrl",
+        "showOnlineStatus",
+        "hideNotificationPreviews",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Owner-only PII record storing Google email separately from public profiles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "ContactRecord": {
+      "title": "ContactRecord",
+      "description": "Saved contact relationship under a user's profile.",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactUid", "createdAt"]
+    },
+    "BlockRecord": {
+      "title": "BlockRecord",
+      "description": "Blocked user relationship under the blocker's profile.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "createdAt"]
+    },
+    "HiddenMessageRecord": {
+      "title": "HiddenMessageRecord",
+      "description": "Tracks a message hidden only for the owning user.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string" },
+        "hiddenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "hiddenAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct 1:1 or private group conversation metadata and latest message preview.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "directPairKey": { "type": ["string", "null"] },
+        "title": { "type": ["string", "null"] },
+        "description": { "type": "string" },
+        "avatarUrl": { "type": ["string", "null"] },
+        "ownerUid": { "type": ["string", "null"] },
+        "memberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "adminUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "lastSeq": { "type": "integer" },
+        "lastMessageId": { "type": ["string", "null"] },
+        "lastMessageSenderId": { "type": ["string", "null"] },
+        "lastMessageSenderName": { "type": ["string", "null"] },
+        "lastMessageKind": { "type": ["string", "null"] },
+        "lastMessageBody": { "type": ["string", "null"] },
+        "lastMessageDeleted": { "type": "boolean" },
+        "lastMessageAt": { "type": ["string", "null"], "format": "date-time" },
+        "pinnedMessageId": { "type": ["string", "null"] },
+        "pinnedMessage": { "type": ["object", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "type",
+        "directPairKey",
+        "description",
+        "memberUids",
+        "adminUids",
+        "lastSeq",
+        "lastMessageDeleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConversationMember": {
+      "title": "ConversationMember",
+      "description": "Per-member state inside a conversation: role, visibility boundary, read seq, pin/mute/archive, draft, typing.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "visibleFromSeq": { "type": "integer" },
+        "lastReadSeq": { "type": "integer" },
+        "lastReadAt": { "type": ["string", "null"], "format": "date-time" },
+        "isPinned": { "type": "boolean" },
+        "pinnedAt": { "type": ["string", "null"], "format": "date-time" },
+        "isMuted": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "draftText": { "type": "string" },
+        "draftReplyToId": { "type": ["string", "null"] },
+        "typingAt": { "type": ["string", "null"], "format": "date-time" },
+        "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "role",
+        "visibleFromSeq",
+        "lastReadSeq",
+        "isPinned",
+        "isMuted",
+        "isArchived",
+        "draftText",
+        "conversationMemberUids",
+        "joinedAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Immutable/editable chat message ordered by conversation seq.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "seq": { "type": "integer" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "senderAvatarUrl": { "type": ["string", "null"] },
+        "clientMessageId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["text", "image", "file", "system"] },
+        "body": { "type": "string" },
+        "replyTo": { "type": ["object", "null"] },
+        "attachment": { "type": ["object", "null"] },
+        "editedAt": { "type": ["string", "null"], "format": "date-time" },
+        "deletedForAllAt": { "type": ["string", "null"], "format": "date-time" },
+        "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId",
+        "seq",
+        "senderId",
+        "senderName",
+        "senderUsername",
+        "clientMessageId",
+        "kind",
+        "body",
+        "conversationMemberUids",
+        "createdAt"
+      ]
+    },
+    "MessageReaction": {
+      "title": "MessageReaction",
+      "description": "Emoji reaction by a conversation member on a message.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "messageId": { "type": "string" },
+        "uid": { "type": "string" },
+        "emoji": { "type": "string" },
+        "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId",
+        "messageId",
+        "uid",
+        "emoji",
+        "conversationMemberUids",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Exact lookup mapping normalized @username to uid."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public profile keyed by Auth UID (no email/PII)."
+    },
+    "/users_private/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only private PII document."
+    },
+    "/profiles/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/ContactRecord" },
+      "description": "Saved contacts owned by userId."
+    },
+    "/profiles/{userId}/blocks/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockRecord" },
+      "description": "Blocked users list owned by userId."
+    },
+    "/profiles/{userId}/hiddenMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/HiddenMessageRecord" },
+      "description": "Messages hidden only for userId."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct and private group conversations."
+    },
+    "/conversations/{conversationId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ConversationMember" },
+      "description": "Per-member state inside a conversation."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Ordered conversation messages."
+    },
+    "/conversations/{conversationId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/MessageReaction" },
+      "description": "Emoji reactions on messages in a conversation."
+    }
+  }
+}

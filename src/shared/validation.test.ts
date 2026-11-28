@@ -1,0 +1,124 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildDirectPairKey,
+  canManageGroupMember,
+  computeMessageStatus,
+  formatFileSize,
+  formatMessageDateDivider,
+  mergePaginatedMessages,
+  normalizeUsername,
+  sortConversations,
+  validateDisplayName,
+  validatePassword,
+  validateUsername,
+} from './validation';
+
+test('normalizeUsername trims, strips leading @, and lowercases', () => {
+  assert.equal(normalizeUsername('  @MinhAnh  '), 'minhanh');
+  assert.equal(normalizeUsername('Tuan_Anh_99'), 'tuan_anh_99');
+});
+
+test('validateUsername enforces 3-24 chars and a-z0-9_', () => {
+  assert.equal(validateUsername('ab').valid, false);
+  assert.equal(validateUsername('minh.anh').valid, false);
+  assert.equal(validateUsername('minh anh').valid, false);
+  assert.equal(validateUsername('MinhAnh').valid, true);
+  assert.equal(validateUsername('MinhAnh').normalized, 'minhanh');
+  assert.equal(validateUsername('a'.repeat(25)).valid, false);
+});
+
+test('validatePassword enforces minimum 8 characters', () => {
+  assert.equal(validatePassword('1234567').valid, false);
+  assert.equal(validatePassword('một mật khẩu dài và an toàn').valid, true);
+});
+
+test('validateDisplayName preserves Vietnamese accents and emoji', () => {
+  const res = validateDisplayName('  Minh Anh 🌸  ');
+  assert.equal(res.valid, true);
+  assert.equal(res.cleaned, 'Minh Anh 🌸');
+});
+
+test('buildDirectPairKey produces identical key regardless of order', () => {
+  assert.equal(buildDirectPairKey('u2', 'u1'), buildDirectPairKey('u1', 'u2'));
+  assert.equal(buildDirectPairKey('alpha', 'beta'), 'alpha:beta');
+});
+
+test('sortConversations puts pinned chats first then latest activity', () => {
+  const sorted = sortConversations([
+    { id: 'c1', isPinned: false, pinnedAt: null, lastMessageAt: 500, createdAt: 100 },
+    { id: 'c2', isPinned: true, pinnedAt: 200, lastMessageAt: 300, createdAt: 100 },
+    { id: 'c3', isPinned: true, pinnedAt: 400, lastMessageAt: 250, createdAt: 100 },
+    { id: 'c4', isPinned: false, pinnedAt: null, lastMessageAt: 900, createdAt: 100 },
+  ]);
+  assert.deepEqual(
+    sorted.map((c) => c.id),
+    ['c3', 'c2', 'c4', 'c1']
+  );
+});
+
+test('mergePaginatedMessages deduplicates optimistic clientMessageId and sorts by seq', () => {
+  const merged = mergePaginatedMessages(
+    [
+      { id: 'temp-1', clientMessageId: 'cm-1', seq: 0, createdAt: 1000 },
+      { id: 'msg-1', clientMessageId: 'cm-0', seq: 1, createdAt: 900 },
+    ],
+    [
+      { id: 'msg-2', clientMessageId: 'cm-1', seq: 2, createdAt: 1005 },
+      { id: 'msg-1', clientMessageId: 'cm-0', seq: 1, createdAt: 900 },
+    ]
+  );
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['msg-1', 'msg-2']
+  );
+});
+
+test('computeMessageStatus distinguishes sending, sent, read, and failed', () => {
+  assert.equal(
+    computeMessageStatus({ isOutgoing: true, conversationType: 'direct', seq: 0, pendingState: 'sending' }),
+    'sending'
+  );
+  assert.equal(
+    computeMessageStatus({ isOutgoing: true, conversationType: 'direct', seq: 0, pendingState: 'failed' }),
+    'failed'
+  );
+  assert.equal(
+    computeMessageStatus({ isOutgoing: true, conversationType: 'direct', seq: 5, otherLastReadSeq: 4 }),
+    'sent'
+  );
+  assert.equal(
+    computeMessageStatus({ isOutgoing: true, conversationType: 'direct', seq: 5, otherLastReadSeq: 5 }),
+    'read'
+  );
+  assert.equal(
+    computeMessageStatus({ isOutgoing: false, conversationType: 'direct', seq: 5, otherLastReadSeq: 5 }),
+    null
+  );
+});
+
+test('canManageGroupMember enforces owner/admin/member permissions', () => {
+  assert.equal(canManageGroupMember('owner', 'admin', 'remove'), true);
+  assert.equal(canManageGroupMember('owner', 'owner', 'remove'), false);
+  assert.equal(canManageGroupMember('admin', 'member', 'remove'), true);
+  assert.equal(canManageGroupMember('admin', 'admin', 'remove'), false);
+  assert.equal(canManageGroupMember('member', 'member', 'add'), false);
+  assert.equal(canManageGroupMember('owner', 'member', 'transfer_owner'), true);
+});
+
+test('formatMessageDateDivider labels today, yesterday, and older dates', () => {
+  const now = new Date(2026, 10, 28, 15, 0, 0).getTime();
+  const today = new Date(2026, 10, 28, 9, 30, 0).getTime();
+  const yesterday = new Date(2026, 10, 27, 22, 0, 0).getTime();
+  const older = new Date(2026, 10, 20, 12, 0, 0).getTime();
+
+  assert.equal(formatMessageDateDivider(today, now), 'Hôm nay');
+  assert.equal(formatMessageDateDivider(yesterday, now), 'Hôm qua');
+  assert.match(formatMessageDateDivider(older, now), /20\/11/);
+});
+
+test('formatFileSize formats bytes, KB, and MB', () => {
+  assert.equal(formatFileSize(512), '512 B');
+  assert.equal(formatFileSize(2048), '2.0 KB');
+  assert.equal(formatFileSize(5 * 1024 * 1024), '5.0 MB');
+});
