@@ -30,10 +30,15 @@ import {
   formatFileSize,
   formatMessageClock,
   formatMessageDateDivider,
+  inferMimeType,
+  isImageMimeType,
+  isSupportedUploadMimeType,
+  isVideoMimeType,
 } from '../../shared/validation';
 import type { AttachmentInfo, ChatMessage, ConversationPreview } from '../../types/chat';
 import { Avatar } from '../Avatar';
 import { AuthImage } from '../ui/AuthImage';
+import { AuthVideo } from '../ui/AuthVideo';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ImageViewer } from '../ui/ImageViewer';
 
@@ -42,6 +47,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 interface PendingAttachmentState {
   file: File;
   previewUrl: string | null;
+  isVideo?: boolean;
   progress: number;
   status: 'uploading' | 'ready' | 'error';
   error?: string;
@@ -131,6 +137,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [confirmDeleteMsg, setConfirmDeleteMsg] = useState<ChatMessage | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [downloadFailedMsgId, setDownloadFailedMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
 
@@ -159,8 +166,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setReplyTo(null);
       setEditingMsg(null);
       setEditText('');
+      setPendingAttachment((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return null;
+      });
       setActiveMenuMsgId(null);
       setReactionPickerMsgId(null);
+      setDownloadFailedMsgId(null);
       setSearchOpen(false);
       setSearchTerm('');
       setSearchMatches([]);
@@ -280,31 +292,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleFileSelect = async (file: File) => {
-    const isImg = file.type.startsWith('image/');
-    const maxBytes = isImg ? 10 * 1024 * 1024 : 25 * 1024 * 1024;
-    if (file.size > maxBytes) {
+    if (file.size === 0) {
       setPendingAttachment({
         file,
         previewUrl: null,
         progress: 0,
         status: 'error',
-        error: isImg ? 'Ảnh vượt quá giới hạn 10 MB.' : 'Tài liệu vượt quá giới hạn 25 MB.',
+        error: 'Tệp rỗng không thể tải lên.',
       });
       return;
     }
 
-    const previewUrl = isImg ? URL.createObjectURL(file) : null;
+    const mime = inferMimeType(file);
+    if (!isSupportedUploadMimeType(mime, 'message')) {
+      setPendingAttachment({
+        file,
+        previewUrl: null,
+        progress: 0,
+        status: 'error',
+        error: 'Định dạng tệp chưa được hỗ trợ.',
+      });
+      return;
+    }
+
+    const isImg = isImageMimeType(mime);
+    const isVid = isVideoMimeType(mime);
+    const maxBytes = isImg ? 15 * 1024 * 1024 : 25 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setPendingAttachment({
+        file,
+        previewUrl: null,
+        isVideo: isVid,
+        progress: 0,
+        status: 'error',
+        error: isImg
+          ? 'Ảnh vượt quá giới hạn 15 MB.'
+          : isVid
+            ? 'Video vượt quá giới hạn 25 MB.'
+            : 'Tài liệu vượt quá giới hạn 25 MB.',
+      });
+      return;
+    }
+
+    const previewUrl = isImg || isVid ? URL.createObjectURL(file) : null;
     setPendingAttachment({
       file,
       previewUrl,
+      isVideo: isVid,
       progress: 10,
       status: 'uploading',
     });
 
     try {
-      const att = await uploadFileWithProgress(file, 'message', (pct) => {
-        setPendingAttachment((prev) => (prev ? { ...prev, progress: pct } : prev));
-      });
+      const att = await uploadFileWithProgress(
+        file,
+        'message',
+        (pct) => {
+          setPendingAttachment((prev) => (prev ? { ...prev, progress: pct } : prev));
+        },
+        { conversationId: conversation.id }
+      );
       setPendingAttachment((prev) =>
         prev ? { ...prev, progress: 100, status: 'ready', attachment: att } : prev
       );
@@ -794,34 +841,51 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   className="w-full h-full object-cover"
                                 />
                               </button>
+                            ) : isVideoMimeType(msg.attachment.mimeType) ? (
+                              <AuthVideo
+                                src={msg.attachment.url}
+                                originalName={msg.attachment.originalName}
+                                sizeBytes={msg.attachment.sizeBytes}
+                                width={msg.attachment.width}
+                                height={msg.attachment.height}
+                                isOutgoing={isOutgoing}
+                              />
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  downloadAuthenticatedFile(
-                                    msg.attachment!.url,
-                                    msg.attachment!.originalName
-                                  ).catch(() => undefined)
-                                }
-                                className={`w-full text-left flex items-center gap-2.5 p-2.5 rounded-xl border ${
-                                  isOutgoing
-                                    ? 'bg-white/10 border-white/15 dark:bg-black/10 dark:border-black/15'
-                                    : 'bg-black/5 border-black/10 dark:bg-white/5 dark:border-white/10'
-                                }`}
-                              >
-                                <div className="w-9 h-9 rounded-lg bg-black/10 dark:bg-white/10 flex items-center justify-center shrink-0">
-                                  <FileText className="w-4 h-4" />
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-xs font-medium truncate">
-                                    {msg.attachment.originalName}
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDownloadFailedMsgId(null);
+                                    downloadAuthenticatedFile(
+                                      msg.attachment!.url,
+                                      msg.attachment!.originalName
+                                    ).catch(() => setDownloadFailedMsgId(msg.id));
+                                  }}
+                                  className={`w-full text-left flex items-center gap-2.5 p-2.5 rounded-xl border ${
+                                    isOutgoing
+                                      ? 'bg-white/10 border-white/15 dark:bg-black/10 dark:border-black/15'
+                                      : 'bg-black/5 border-black/10 dark:bg-white/5 dark:border-white/10'
+                                  }`}
+                                >
+                                  <div className="w-9 h-9 rounded-lg bg-black/10 dark:bg-white/10 flex items-center justify-center shrink-0">
+                                    <FileText className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-medium truncate">
+                                      {msg.attachment.originalName}
+                                    </p>
+                                    <p className="text-[11px] opacity-75 tabular-nums">
+                                      {formatFileSize(msg.attachment.sizeBytes)}
+                                    </p>
+                                  </div>
+                                  <Download className="w-4 h-4 shrink-0 opacity-80" />
+                                </button>
+                                {downloadFailedMsgId === msg.id && (
+                                  <p className="mt-1 text-[11px] opacity-80">
+                                    Không tải được tệp xuống. Nhấn lại để thử.
                                   </p>
-                                  <p className="text-[11px] opacity-75 tabular-nums">
-                                    {formatFileSize(msg.attachment.sizeBytes)}
-                                  </p>
-                                </div>
-                                <Download className="w-4 h-4 shrink-0 opacity-80" />
-                              </button>
+                                )}
+                              </div>
                             )}
                           </div>
                         )}
@@ -1110,7 +1174,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <p className="text-xs text-[#595959] dark:text-[#B8B8B8] truncate">
                     {editingMsg
                       ? editingMsg.body
-                      : replyTo!.body || (replyTo!.kind === 'image' ? 'Ảnh' : 'Tệp đính kèm')}
+                      : replyTo!.body ||
+                        (replyTo!.kind === 'image'
+                          ? 'Ảnh'
+                          : replyTo!.attachment && isVideoMimeType(replyTo!.attachment.mimeType)
+                            ? 'Video'
+                            : 'Tệp đính kèm')}
                   </p>
                 </div>
                 <button
@@ -1132,11 +1201,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
             {pendingAttachment && (
               <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-[#F7F7F7] dark:bg-[#171717] border border-black/8 dark:border-white/8">
                 {pendingAttachment.previewUrl ? (
-                  <img
-                    src={pendingAttachment.previewUrl}
-                    alt={pendingAttachment.file.name}
-                    className="w-12 h-12 rounded-lg object-cover shrink-0"
-                  />
+                  pendingAttachment.isVideo ? (
+                    <video
+                      src={pendingAttachment.previewUrl}
+                      muted
+                      playsInline
+                      className="w-12 h-12 rounded-lg object-cover shrink-0 bg-black"
+                    />
+                  ) : (
+                    <img
+                      src={pendingAttachment.previewUrl}
+                      alt={pendingAttachment.file.name}
+                      className="w-12 h-12 rounded-lg object-cover shrink-0"
+                    />
+                  )
                 ) : (
                   <div className="w-10 h-10 rounded-lg bg-[#EFEFEF] dark:bg-[#242424] flex items-center justify-center shrink-0">
                     <FileText className="w-5 h-5" />
@@ -1193,7 +1271,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif,.pdf,.txt,.csv,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-m4v,.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm,.m4v,.pdf,.txt,.csv,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) handleFileSelect(file);

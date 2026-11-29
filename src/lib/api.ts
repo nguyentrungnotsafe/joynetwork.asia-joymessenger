@@ -1,4 +1,10 @@
 import { auth } from './firebase';
+import {
+  isFirestoreMediaUrl,
+  resolveFirestoreMediaBlob,
+  uploadAttachmentToFirestore,
+  uploadAvatarToFirestore,
+} from './cloudMedia';
 import type { AttachmentInfo } from '../types/chat';
 
 export async function getFirebaseIdToken(): Promise<string | null> {
@@ -25,6 +31,7 @@ export class ApiError extends Error {
 }
 
 const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+let staticUploadFallbackMode = false;
 
 function resolveApiUrl(url: string): string {
   if (!API_BASE || url.startsWith('http://') || url.startsWith('https://')) {
@@ -72,9 +79,14 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
 }
 
 export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
+  if (isFirestoreMediaUrl(url)) {
+    const resolved = await resolveFirestoreMediaBlob(url);
+    return URL.createObjectURL(resolved.blob);
+  }
+
   const headers = new Headers({ 'X-Requested-With': 'JoyMessenger' });
   const token = await getFirebaseIdToken();
-  if (token) {
+  if (token && url.startsWith('/')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
   const res = await fetch(resolveApiUrl(url), { headers });
@@ -86,64 +98,131 @@ export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
 }
 
 export async function downloadAuthenticatedFile(url: string, filename: string): Promise<void> {
-  const downloadUrl = `${url}${url.includes('?') ? '&' : '?'}download=1`;
-  const blobUrl = await fetchAuthenticatedBlobUrl(downloadUrl);
+  let blobUrl = '';
+  let downloadName = filename || 'file';
+
+  if (isFirestoreMediaUrl(url)) {
+    const resolved = await resolveFirestoreMediaBlob(url);
+    blobUrl = URL.createObjectURL(resolved.blob);
+    downloadName = filename || resolved.filename || 'file';
+  } else {
+    const downloadUrl = url.startsWith('/api/attachments/')
+      ? `${url}${url.includes('?') ? '&' : '?'}download=1`
+      : url;
+    blobUrl = await fetchAuthenticatedBlobUrl(downloadUrl);
+  }
+
   const a = document.createElement('a');
   a.href = blobUrl;
-  a.download = filename || 'file';
+  a.download = downloadName;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
 }
 
+async function uploadViaFirestore(
+  file: File,
+  scope: 'message' | 'avatar' | 'group_avatar',
+  onProgress?: (percent: number) => void,
+  conversationId?: string
+): Promise<AttachmentInfo> {
+  try {
+    if (scope === 'avatar' || scope === 'group_avatar') {
+      return await uploadAvatarToFirestore(file, onProgress);
+    }
+    if (!conversationId) {
+      throw new ApiError('Thiếu thông tin cuộc trò chuyện để tải tệp lên.', 400);
+    }
+    return await uploadAttachmentToFirestore(file, conversationId, onProgress);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(
+      err instanceof Error && err.message ? err.message : 'Chưa tải được tệp lên. Thử lại',
+      0
+    );
+  }
+}
+
 export async function uploadFileWithProgress(
   file: File,
   scope: 'message' | 'avatar' | 'group_avatar',
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  options?: { conversationId?: string }
 ): Promise<AttachmentInfo> {
+  const canFallbackToFirestore =
+    scope === 'avatar' || scope === 'group_avatar' || Boolean(options?.conversationId);
+
+  if (!API_BASE && staticUploadFallbackMode && canFallbackToFirestore) {
+    return uploadViaFirestore(file, scope, onProgress, options?.conversationId);
+  }
+
   const token = await getFirebaseIdToken();
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', resolveApiUrl('/api/uploads'), true);
-    xhr.setRequestHeader('X-Requested-With', 'JoyMessenger');
-    if (token) {
-      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  try {
+    return await new Promise<AttachmentInfo>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', resolveApiUrl('/api/uploads'), true);
+      xhr.setRequestHeader('X-Requested-With', 'JoyMessenger');
+      if (token) {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      }
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          onProgress(Math.round((ev.loaded / ev.total) * 100));
+        }
+      };
+
+      xhr.onload = () => {
+        try {
+          const data = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && data.attachment) {
+            resolve(data.attachment as AttachmentInfo);
+          } else {
+            reject(new ApiError(data?.error || 'Chưa tải được tệp lên. Thử lại', xhr.status));
+          }
+        } catch {
+          reject(
+            new ApiError(
+              xhr.status === 404 || xhr.status === 405
+                ? 'STATIC_HOST_NO_API'
+                : 'Chưa tải được tệp lên. Thử lại',
+              xhr.status
+            )
+          );
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new ApiError('NETWORK_UPLOAD_ERROR', 0));
+      };
+
+      const formData = new FormData();
+      formData.append('scope', scope);
+      formData.append('file', file);
+      xhr.send(formData);
+    });
+  } catch (err) {
+    const isStaticMissingApi =
+      err instanceof ApiError &&
+      (err.status === 404 ||
+        err.status === 405 ||
+        err.message === 'STATIC_HOST_NO_API' ||
+        (!API_BASE && err.message === 'NETWORK_UPLOAD_ERROR'));
+
+    if (isStaticMissingApi && canFallbackToFirestore) {
+      if (!API_BASE) {
+        staticUploadFallbackMode = true;
+      }
+      return uploadViaFirestore(file, scope, onProgress, options?.conversationId);
     }
 
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.round((ev.loaded / ev.total) * 100));
-      }
-    };
-
-    xhr.onload = () => {
-      try {
-        const data = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && data.attachment) {
-          resolve(data.attachment as AttachmentInfo);
-        } else {
-          reject(new ApiError(data?.error || 'Chưa tải được tệp lên. Thử lại', xhr.status));
-        }
-      } catch {
-        reject(
-          new ApiError(
-            xhr.status === 404 || xhr.status === 405
-              ? 'Chức năng tải tệp lên yêu cầu máy chủ API hoạt động.'
-              : 'Chưa tải được tệp lên. Thử lại',
-            xhr.status
-          )
-        );
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(new ApiError('Chưa tải được tệp lên. Thử lại', 0));
-    };
-
-    const formData = new FormData();
-    formData.append('scope', scope);
-    formData.append('file', file);
-    xhr.send(formData);
-  });
+    if (err instanceof ApiError && err.message === 'STATIC_HOST_NO_API') {
+      throw new ApiError('Chức năng tải tệp lên yêu cầu máy chủ API hoạt động.', err.status);
+    }
+    if (err instanceof ApiError && err.message === 'NETWORK_UPLOAD_ERROR') {
+      throw new ApiError('Chưa tải được tệp lên. Thử lại', 0);
+    }
+    throw err;
+  }
 }

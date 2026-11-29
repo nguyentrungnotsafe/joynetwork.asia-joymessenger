@@ -6,6 +6,10 @@ import {
   computeMessageStatus,
   formatFileSize,
   formatMessageDateDivider,
+  inferMimeType,
+  isImageMimeType,
+  isSupportedUploadMimeType,
+  isVideoMimeType,
   looksLikeEmail,
   mergePaginatedMessages,
   normalizeUsername,
@@ -137,4 +141,17 @@ test('looksLikeEmail and validateEmail enforce valid format and reserved domain'
   assert.equal(validateEmail('not-an-email').valid, false);
   assert.equal(validateEmail('u.minhanh@auth.joymessenger.app').valid, false);
   assert.equal(validateEmail('someone@sub.auth.joymessenger.app').valid, false);
+});
+
+test('inferMimeType and upload mime helpers support photos, videos, and documents', () => {
+  assert.equal(inferMimeType({ name: 'clip.mp4', type: '' }), 'video/mp4');
+  assert.equal(inferMimeType({ name: 'iphone.MOV', type: '' }), 'video/quicktime');
+  assert.equal(inferMimeType({ name: 'photo.jpg', type: 'image/jpg' }), 'image/jpeg');
+
+  assert.equal(isImageMimeType('image/webp'), true);
+  assert.equal(isVideoMimeType('video/mp4'), true);
+  assert.equal(isVideoMimeType('video/quicktime'), true);
+  assert.equal(isSupportedUploadMimeType('video/mp4', 'message'), true);
+  assert.equal(isSupportedUploadMimeType('video/mp4', 'avatar'), false);
+  assert.equal(isSupportedUploadMimeType('image/png', 'group_avatar'), true);
 });

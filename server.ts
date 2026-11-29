@@ -41,6 +41,13 @@ attDb.exec(`
 `);
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const VIDEO_MIME_TYPES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/ogg',
+]);
 const DOC_MIME_TYPES = new Set([
   'application/pdf',
   'text/plain',
@@ -55,7 +62,21 @@ const DOC_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 ]);
 
+const EXT_MIME_FALLBACK: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg',
+};
+
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_DOC_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -132,8 +153,17 @@ app.post(
       return;
     }
 
-    const isImage = IMAGE_MIME_TYPES.has(file.mimetype);
-    const isDoc = DOC_MIME_TYPES.has(file.mimetype);
+    const rawExt = path.extname(file.originalname).toLowerCase();
+    const resolvedMime =
+      file.mimetype && file.mimetype !== 'application/octet-stream'
+        ? file.mimetype === 'image/jpg'
+          ? 'image/jpeg'
+          : file.mimetype.toLowerCase()
+        : EXT_MIME_FALLBACK[rawExt] || file.mimetype;
+
+    const isImage = IMAGE_MIME_TYPES.has(resolvedMime);
+    const isVideo = VIDEO_MIME_TYPES.has(resolvedMime);
+    const isDoc = DOC_MIME_TYPES.has(resolvedMime);
 
     if (scope === 'avatar' || scope === 'group_avatar') {
       if (!isImage) {
@@ -147,7 +177,7 @@ app.post(
         return;
       }
     } else {
-      if (!isImage && !isDoc) {
+      if (!isImage && !isVideo && !isDoc) {
         res.status(400).json({ error: 'Định dạng tệp chưa được hỗ trợ.' });
         return;
       }
@@ -155,18 +185,18 @@ app.post(
         res.status(400).json({ error: 'Ảnh tối đa 10 MB.' });
         return;
       }
-      if (!isImage && file.size > MAX_DOC_BYTES) {
+      if (isVideo && file.size > MAX_VIDEO_BYTES) {
+        res.status(400).json({ error: 'Video tối đa 25 MB.' });
+        return;
+      }
+      if (!isImage && !isVideo && file.size > MAX_DOC_BYTES) {
         res.status(400).json({ error: 'Tài liệu tối đa 25 MB.' });
         return;
       }
     }
 
     const ext =
-      path
-        .extname(file.originalname)
-        .toLowerCase()
-        .replace(/[^a-z0-9.]/g, '')
-        .slice(0, 10) || '.bin';
+      rawExt.replace(/[^a-z0-9.]/g, '').slice(0, 10) || '.bin';
     const id = crypto.randomUUID();
     const storageKey = `${id}${ext}`;
     const resolved = path.resolve(UPLOAD_DIR, storageKey);
@@ -176,7 +206,7 @@ app.post(
     }
 
     fs.writeFileSync(resolved, file.buffer);
-    const dims = isImage ? parseImageDimensions(file.buffer, file.mimetype) : null;
+    const dims = isImage ? parseImageDimensions(file.buffer, resolvedMime) : null;
     const safeOriginalName =
       Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 180) || `file${ext}`;
 
@@ -190,7 +220,7 @@ app.post(
         userId,
         scope,
         safeOriginalName,
-        file.mimetype,
+        resolvedMime,
         file.size,
         storageKey,
         dims?.width ?? null,
@@ -202,7 +232,7 @@ app.post(
       attachment: {
         id,
         originalName: safeOriginalName,
-        mimeType: file.mimetype,
+        mimeType: resolvedMime,
         sizeBytes: file.size,
         width: dims?.width ?? null,
         height: dims?.height ?? null,
@@ -231,11 +261,11 @@ app.get('/api/attachments/:id', requireFirebaseAuth, (req: AuthedRequest, res: R
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Type', att.mime_type);
-  const isImage = IMAGE_MIME_TYPES.has(att.mime_type);
+  const isInlineMedia = IMAGE_MIME_TYPES.has(att.mime_type) || VIDEO_MIME_TYPES.has(att.mime_type);
   const encodedName = encodeURIComponent(att.original_name);
   res.setHeader(
     'Content-Disposition',
-    `${isImage && req.query.download !== '1' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`
+    `${isInlineMedia && req.query.download !== '1' ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`
   );
   res.sendFile(filePath);
 });

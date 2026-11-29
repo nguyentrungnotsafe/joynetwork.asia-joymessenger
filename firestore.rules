@@ -238,6 +238,79 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidCloudAvatar(data) {
+      return data.keys().hasAll([
+          'uid', 'mimeType', 'sizeBytes', 'width', 'height', 'dataBase64', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'mimeType', 'sizeBytes', 'width', 'height', 'dataBase64', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && data.mimeType is string
+        && data.mimeType.size() >= 6
+        && data.mimeType.size() <= 64
+        && data.sizeBytes is int
+        && data.sizeBytes >= 1
+        && data.sizeBytes <= 524288
+        && (data.width == null || (data.width is int && data.width >= 1 && data.width <= 4096))
+        && (data.height == null || (data.height is int && data.height >= 1 && data.height <= 4096))
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 700000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloudAttachment(data, conversationId) {
+      return data.keys().hasAll([
+          'conversationId', 'uploaderUid', 'originalName', 'mimeType', 'sizeBytes',
+          'chunkCount', 'width', 'height', 'conversationMemberUids', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'conversationId', 'uploaderUid', 'originalName', 'mimeType', 'sizeBytes',
+          'chunkCount', 'width', 'height', 'conversationMemberUids', 'createdAt'
+        ])
+        && data.conversationId == conversationId
+        && isValidId(data.uploaderUid)
+        && data.originalName is string
+        && data.originalName.size() >= 1
+        && data.originalName.size() <= 180
+        && data.mimeType is string
+        && data.mimeType.size() >= 3
+        && data.mimeType.size() <= 128
+        && data.sizeBytes is int
+        && data.sizeBytes >= 1
+        && data.sizeBytes <= 16777216
+        && data.chunkCount is int
+        && data.chunkCount >= 1
+        && data.chunkCount <= 50
+        && (data.width == null || (data.width is int && data.width >= 1 && data.width <= 16384))
+        && (data.height == null || (data.height is int && data.height >= 1 && data.height <= 16384))
+        && isNonEmptyUidList(data.conversationMemberUids)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCloudAttachmentChunk(data, conversationId, attachmentId) {
+      return data.keys().hasAll([
+          'conversationId', 'attachmentId', 'uploaderUid', 'index', 'data',
+          'conversationMemberUids', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'conversationId', 'attachmentId', 'uploaderUid', 'index', 'data',
+          'conversationMemberUids', 'createdAt'
+        ])
+        && data.conversationId == conversationId
+        && data.attachmentId == attachmentId
+        && isValidId(data.uploaderUid)
+        && data.index is int
+        && data.index >= 0
+        && data.index < 50
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 550000
+        && isNonEmptyUidList(data.conversationMemberUids)
+        && data.createdAt is timestamp;
+    }
+
     // =========================================================
     // CONNECTIVITY PROBE
     // =========================================================
@@ -373,6 +446,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /avatars/{avatarId} {
+      allow get: if isAuthenticatedUser() && isValidId(avatarId);
+      allow list: if false;
+      allow create: if isAuthenticatedUser()
+        && isValidId(avatarId)
+        && isValidCloudAvatar(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // =========================================================
@@ -703,6 +787,55 @@ service cloud.firestore {
             existing().uid == request.auth.uid
             || isConvAdminOrOwner(getConversation(conversationId))
           );
+      }
+
+      match /attachments/{attachmentId} {
+        allow get: if isAuthenticatedUser()
+          && isValidId(conversationId)
+          && isValidId(attachmentId)
+          && isConversationMember(conversationId);
+        allow list: if false;
+
+        allow create: if isAuthenticatedUser()
+          && isValidId(conversationId)
+          && isValidId(attachmentId)
+          && isConversationMember(conversationId)
+          && isValidCloudAttachment(incoming(), conversationId)
+          && incoming().uploaderUid == request.auth.uid
+          && incoming().conversationMemberUids == getConversation(conversationId).memberUids
+          && incoming().createdAt == request.time;
+
+        allow update, delete: if false;
+
+        match /chunks/{chunkId} {
+          allow get: if isAuthenticatedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isConversationMember(conversationId);
+          allow list: if false;
+
+          allow create: if isAuthenticatedUser()
+            && isValidId(conversationId)
+            && isValidId(attachmentId)
+            && isValidId(chunkId)
+            && isConversationMember(conversationId)
+            && isValidCloudAttachmentChunk(incoming(), conversationId, attachmentId)
+            && incoming().uploaderUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && (
+              (
+                exists(/databases/$(database)/documents/conversations/$(conversationId)/attachments/$(attachmentId))
+                && get(/databases/$(database)/documents/conversations/$(conversationId)/attachments/$(attachmentId)).data.uploaderUid == request.auth.uid
+              )
+              || (
+                existsAfter(/databases/$(database)/documents/conversations/$(conversationId)/attachments/$(attachmentId))
+                && getAfter(/databases/$(database)/documents/conversations/$(conversationId)/attachments/$(attachmentId)).data.uploaderUid == request.auth.uid
+              )
+            );
+
+          allow update, delete: if false;
+        }
       }
     }
 

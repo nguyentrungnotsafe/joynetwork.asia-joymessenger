@@ -218,6 +218,73 @@
         "conversationMemberUids",
         "createdAt"
       ]
+    },
+    "CloudAvatar": {
+      "title": "CloudAvatar",
+      "description": "Compressed profile or group avatar binary encoded in base64 for static-hosting deployments without an external file server.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "width": { "type": ["integer", "null"] },
+        "height": { "type": ["integer", "null"] },
+        "dataBase64": { "type": "string", "maxLength": 700000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "mimeType", "sizeBytes", "width", "height", "dataBase64", "createdAt"]
+    },
+    "CloudAttachment": {
+      "title": "CloudAttachment",
+      "description": "Metadata for a conversation image, video, or document stored across bounded Firestore chunks.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "uploaderUid": { "type": "string" },
+        "originalName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "width": { "type": ["integer", "null"] },
+        "height": { "type": ["integer", "null"] },
+        "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId",
+        "uploaderUid",
+        "originalName",
+        "mimeType",
+        "sizeBytes",
+        "chunkCount",
+        "width",
+        "height",
+        "conversationMemberUids",
+        "createdAt"
+      ]
+    },
+    "CloudAttachmentChunk": {
+      "title": "CloudAttachmentChunk",
+      "description": "Single <= 550 KB base64 slice of a conversation media or file attachment.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "attachmentId": { "type": "string" },
+        "uploaderUid": { "type": "string" },
+        "index": { "type": "integer" },
+        "data": { "type": "string", "maxLength": 550000 },
+        "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "conversationId",
+        "attachmentId",
+        "uploaderUid",
+        "index",
+        "data",
+        "conversationMemberUids",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -264,6 +331,18 @@
     "/conversations/{conversationId}/reactions/{reactionId}": {
       "schema": { "$ref": "#/entities/MessageReaction" },
       "description": "Emoji reactions on messages in a conversation."
+    },
+    "/avatars/{avatarId}": {
+      "schema": { "$ref": "#/entities/CloudAvatar" },
+      "description": "Compressed profile and group avatars referenced via fsavatar:// URLs."
+    },
+    "/conversations/{conversationId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/CloudAttachment" },
+      "description": "Conversation-scoped media/file attachment metadata referenced via fsatt:// URLs."
+    },
+    "/conversations/{conversationId}/attachments/{attachmentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CloudAttachmentChunk" },
+      "description": "Ordered base64 chunks belonging to a conversation attachment."
     }
   }
 }

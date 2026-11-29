@@ -18,6 +18,9 @@
    - All UID arrays (`memberUids`, `adminUids`, `conversationMemberUids`) are bounded to `<= 50` elements.
 8. **Zero `get()`/`exists()` inside `allow list`**:
    - Every `allow list` expression evaluates only `resource.data` against `request.auth.uid` (no `get()`/`exists()` calls).
+9. **Conversation-Scoped Media & Immutable Avatars**:
+   - `/avatars/{avatarId}` permits direct `get` for authenticated users (`allow list: if false`), immutable `create` only with `uid == request.auth.uid` and bounded size (`<= 700,000` base64 chars).
+   - `/conversations/{cid}/attachments/{aid}` and `/chunks/{chunkId}` enforce `isConversationMember(cid)` on both `get` and `create`, disallow `list` (`allow list: if false`), and cap each chunk well below the 1 MiB document limit (`<= 550,000` chars).
 
 ## 2. Adversarial "Dirty Dozen" Payloads Tested
 1. Unauthenticated read/write to `/profiles`, `/conversations`, `/messages`.

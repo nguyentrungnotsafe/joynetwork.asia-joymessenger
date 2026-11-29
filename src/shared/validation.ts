@@ -238,3 +238,77 @@ export function getInitials(name: string): string {
   const last = Array.from(parts[parts.length - 1])[0] ?? '';
   return (first + last).toUpperCase();
 }
+
+const EXTENSION_TO_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  ogv: 'video/ogg',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  zip: 'application/zip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+export const SUPPORTED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+export const SUPPORTED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/ogg',
+]);
+export const SUPPORTED_DOC_MIMES = new Set([
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+]);
+
+export function inferMimeType(file: { name: string; type?: string }): string {
+  const rawType = (file.type || '').trim().toLowerCase().split(';')[0];
+  if (rawType && rawType !== 'application/octet-stream') {
+    if (rawType === 'image/jpg') return 'image/jpeg';
+    return rawType;
+  }
+  const ext = file.name.trim().toLowerCase().split('.').pop() || '';
+  return EXTENSION_TO_MIME[ext] || rawType || 'application/octet-stream';
+}
+
+export function isImageMimeType(mimeType: string): boolean {
+  return SUPPORTED_IMAGE_MIMES.has(mimeType.toLowerCase());
+}
+
+export function isVideoMimeType(mimeType: string): boolean {
+  return SUPPORTED_VIDEO_MIMES.has(mimeType.toLowerCase());
+}
+
+export function isSupportedUploadMimeType(
+  mimeType: string,
+  scope: 'message' | 'avatar' | 'group_avatar'
+): boolean {
+  const lower = mimeType.toLowerCase();
+  if (scope === 'avatar' || scope === 'group_avatar') {
+    return SUPPORTED_IMAGE_MIMES.has(lower);
+  }
+  return SUPPORTED_IMAGE_MIMES.has(lower) || SUPPORTED_VIDEO_MIMES.has(lower) || SUPPORTED_DOC_MIMES.has(lower);
+}

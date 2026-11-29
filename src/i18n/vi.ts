@@ -95,7 +95,7 @@ export const vi = {
     searchInChat: 'Tìm trong cuộc trò chuyện',
     blockedNotice: 'Bạn đã chặn tài khoản này. Bỏ chặn để tiếp tục nhắn tin.',
     blockedByOtherNotice: 'Bạn không thể gửi tin nhắn trực tiếp tới tài khoản này.',
-    uploadLimitHint: 'Ảnh tối đa 10 MB · Tài liệu tối đa 25 MB',
+    uploadLimitHint: 'Ảnh, video hoặc tài liệu',
   },
   settings: {
     title: 'Cài đặt',
