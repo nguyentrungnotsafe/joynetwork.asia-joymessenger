@@ -16,7 +16,7 @@ A mobile-first, monochrome real-time messaging web application built with React,
 ### 1. Install Dependencies
 
 ```bash
-npm install
+bun install
 ```
 
 ### 2. Google Cloud & Firebase Configuration
@@ -36,9 +36,9 @@ To use **Username/Password** or **Email/Password** login & registration, ensure 
 ### 3. Deploying to GitHub Pages
 
 Do **not** point GitHub Pages directly at raw repository source (`index.html` referencing `/src/main.tsx` causes a blank white screen). Instead:
-1. Push this repository (including `.github/workflows/deploy-pages.yml`) to GitHub.
+1. Push this repository (including `.github/workflows/static.yml`) to GitHub.
 2. In your repository **Settings → Pages → Source**, choose **GitHub Actions**.
-3. Alternatively, run `npm run build` locally and publish the contents of `dist/` (configured with `base: './'` for subpath compatibility).
+3. Alternatively, run `bun run build` locally and publish the contents of `dist/` (configured with `base: './'` for subpath compatibility).
 
 ### 4. Configure Environment
 
