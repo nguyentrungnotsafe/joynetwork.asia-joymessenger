@@ -24,6 +24,15 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE = ((import.meta as any).env?.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+function resolveApiUrl(url: string): string {
+  if (!API_BASE || url.startsWith('http://') || url.startsWith('https://')) {
+    return url;
+  }
+  return `${API_BASE}${url.startsWith('/') ? '' : '/'}${url}`;
+}
+
 export async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set('X-Requested-With', 'JoyMessenger');
@@ -35,7 +44,7 @@ export async function apiFetch<T>(url: string, options: RequestInit = {}): Promi
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     ...options,
     headers,
   });
@@ -68,7 +77,7 @@ export async function fetchAuthenticatedBlobUrl(url: string): Promise<string> {
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(resolveApiUrl(url), { headers });
   if (!res.ok) {
     throw new ApiError('Không thể tải tệp đính kèm.', res.status);
   }
@@ -96,7 +105,7 @@ export async function uploadFileWithProgress(
   const token = await getFirebaseIdToken();
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/uploads', true);
+    xhr.open('POST', resolveApiUrl('/api/uploads'), true);
     xhr.setRequestHeader('X-Requested-With', 'JoyMessenger');
     if (token) {
       xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -117,7 +126,14 @@ export async function uploadFileWithProgress(
           reject(new ApiError(data?.error || 'Chưa tải được tệp lên. Thử lại', xhr.status));
         }
       } catch {
-        reject(new ApiError('Chưa tải được tệp lên. Thử lại', xhr.status));
+        reject(
+          new ApiError(
+            xhr.status === 404 || xhr.status === 405
+              ? 'Chức năng tải tệp lên yêu cầu máy chủ API hoạt động.'
+              : 'Chưa tải được tệp lên. Thử lại',
+            xhr.status
+          )
+        );
       }
     };
 

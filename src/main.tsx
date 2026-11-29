@@ -5,12 +5,19 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 import { ThemeProvider } from './lib/theme.tsx';
 
-const updateSW = registerSW({
-  immediate: true,
-  onNeedRefresh() {
-    window.dispatchEvent(new CustomEvent('joy:sw-update', { detail: { updateSW } }));
-  },
-});
+try {
+  const updateSW = registerSW({
+    immediate: true,
+    onNeedRefresh() {
+      window.dispatchEvent(new CustomEvent('joy:sw-update', { detail: { updateSW } }));
+    },
+    onRegisterError() {
+      // Ignore service worker registration failures in restricted environments
+    },
+  });
+} catch {
+  // Ignore service worker failures
+}
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

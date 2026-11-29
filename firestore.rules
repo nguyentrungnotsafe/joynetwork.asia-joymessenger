@@ -10,12 +10,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function isAuthenticatedUser() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isAuthenticatedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -65,6 +66,20 @@ service cloud.firestore {
     // =========================================================
     // ENTITY VALIDATORS
     // =========================================================
+
+    function isValidUsernameHint(data) {
+      return data.keys().hasAll(['uid', 'encryptedEmail', 'iv', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'encryptedEmail', 'iv', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.encryptedEmail is string
+        && data.encryptedEmail.size() >= 1
+        && data.encryptedEmail.size() <= 512
+        && data.iv is string
+        && data.iv.size() >= 8
+        && data.iv.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
 
     function isValidProfile(data, userId) {
       return data.keys().hasAll([
@@ -233,13 +248,13 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // USERNAMES & PROFILES & PRIVATE PII
+    // USERNAMES, AUTH HINTS, PROFILES & PRIVATE PII
     // =========================================================
 
     match /usernames/{username} {
-      allow get: if isVerifiedUser() && isValidId(username);
+      allow get: if isValidId(username) && username.matches('^[a-z0-9_]{3,24}$');
       allow list: if false;
-      allow create: if isVerifiedUser()
+      allow create: if isAuthenticatedUser()
         && isValidId(username)
         && username.matches('^[a-z0-9_]{3,24}$')
         && incoming().keys().hasAll(['uid', 'createdAt'])
@@ -250,8 +265,33 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /username_hints/{username} {
+      allow get: if isValidId(username) && username.matches('^[a-z0-9_]{3,24}$');
+      allow list: if false;
+      allow create: if isAuthenticatedUser()
+        && isValidId(username)
+        && username.matches('^[a-z0-9_]{3,24}$')
+        && isValidUsernameHint(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.username == username;
+      allow update: if isAuthenticatedUser()
+        && isValidId(username)
+        && username.matches('^[a-z0-9_]{3,24}$')
+        && isValidUsernameHint(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'encryptedEmail', 'iv', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
     match /profiles/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId);
+      allow get: if isAuthenticatedUser() && isValidId(userId);
       allow list: if false;
       allow create: if isOwner(userId)
         && isValidId(userId)
@@ -287,7 +327,7 @@ service cloud.firestore {
       }
 
       match /blocks/{blockedUid} {
-        allow get: if isVerifiedUser()
+        allow get: if isAuthenticatedUser()
           && isValidId(userId)
           && isValidId(blockedUid)
           && (request.auth.uid == userId || request.auth.uid == blockedUid);
@@ -340,15 +380,15 @@ service cloud.firestore {
     // =========================================================
 
     match /conversations/{conversationId} {
-      allow get: if isVerifiedUser()
+      allow get: if isAuthenticatedUser()
         && isValidId(conversationId)
         && (
           (resource != null && (request.auth.uid in existing().memberUids))
           || (resource == null && conversationId.matches('^direct_.*') && (request.auth.uid in conversationId.split('_')))
         );
-      allow list: if isVerifiedUser() && (request.auth.uid in existing().memberUids);
+      allow list: if isAuthenticatedUser() && (request.auth.uid in existing().memberUids);
 
-      allow create: if isVerifiedUser()
+      allow create: if isAuthenticatedUser()
         && isValidId(conversationId)
         && isValidConversation(incoming())
         && (request.auth.uid in incoming().memberUids)
@@ -379,7 +419,7 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isVerifiedUser()
+      allow update: if isAuthenticatedUser()
         && isValidId(conversationId)
         && isValidConversation(incoming())
         && (request.auth.uid in existing().memberUids)
@@ -466,20 +506,20 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser()
+      allow delete: if isAuthenticatedUser()
         && isValidId(conversationId)
         && existing().type == 'group'
         && existing().ownerUid == request.auth.uid
         && existing().memberUids.size() <= 1;
 
       match /members/{memberUid} {
-        allow get: if isVerifiedUser()
+        allow get: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(memberUid)
           && isConversationMember(conversationId);
-        allow list: if isVerifiedUser() && (request.auth.uid in existing().conversationMemberUids);
+        allow list: if isAuthenticatedUser() && (request.auth.uid in existing().conversationMemberUids);
 
-        allow create: if isVerifiedUser()
+        allow create: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(memberUid)
           && isValidMemberDoc(incoming(), memberUid)
@@ -491,7 +531,7 @@ service cloud.firestore {
             || isConvAdminOrOwner(getConversation(conversationId))
           );
 
-        allow update: if isVerifiedUser()
+        allow update: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(memberUid)
           && isConversationMember(conversationId)
@@ -532,7 +572,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser()
+        allow delete: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(memberUid)
           && isConversationMember(conversationId)
@@ -548,14 +588,14 @@ service cloud.firestore {
       }
 
       match /messages/{messageId} {
-        allow get: if isVerifiedUser()
+        allow get: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(messageId)
           && isConversationMember(conversationId)
           && (request.auth.uid in existing().conversationMemberUids);
-        allow list: if isVerifiedUser() && (request.auth.uid in existing().conversationMemberUids);
+        allow list: if isAuthenticatedUser() && (request.auth.uid in existing().conversationMemberUids);
 
-        allow create: if isVerifiedUser()
+        allow create: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(messageId)
           && isValidMessage(incoming(), conversationId)
@@ -577,7 +617,7 @@ service cloud.firestore {
             || !isBlockedInDirect(getConversation(conversationId), request.auth.uid)
           );
 
-        allow update: if isVerifiedUser()
+        allow update: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(messageId)
           && isConversationMember(conversationId)
@@ -630,14 +670,14 @@ service cloud.firestore {
       }
 
       match /reactions/{reactionId} {
-        allow get: if isVerifiedUser()
+        allow get: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(reactionId)
           && isConversationMember(conversationId)
           && (request.auth.uid in existing().conversationMemberUids);
-        allow list: if isVerifiedUser() && (request.auth.uid in existing().conversationMemberUids);
+        allow list: if isAuthenticatedUser() && (request.auth.uid in existing().conversationMemberUids);
 
-        allow create: if isVerifiedUser()
+        allow create: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(reactionId)
           && isConversationMember(conversationId)
@@ -646,7 +686,7 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().conversationMemberUids == getConversation(conversationId).memberUids;
 
-        allow update: if isVerifiedUser()
+        allow update: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(reactionId)
           && isConversationMember(conversationId)
@@ -655,7 +695,7 @@ service cloud.firestore {
           && existing().conversationMemberUids.hasAll(incoming().conversationMemberUids)
           && getConversationAfter(conversationId).memberUids.hasAll(incoming().conversationMemberUids);
 
-        allow delete: if isVerifiedUser()
+        allow delete: if isAuthenticatedUser()
           && isValidId(conversationId)
           && isValidId(reactionId)
           && isConversationMember(conversationId)

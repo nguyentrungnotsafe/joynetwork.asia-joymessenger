@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
 import {
   Camera,
   Check,
   Cloud,
   Download,
+  KeyRound,
   LogOut,
   Monitor,
   Moon,
@@ -13,14 +15,17 @@ import {
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { vi } from '../../i18n/vi';
 import { ApiError, uploadFileWithProgress } from '../../lib/api';
+import { encryptAuthEmailForUsername, isSyntheticAuthEmail } from '../../lib/authCrypto';
 import { auth } from '../../lib/firebase';
 import {
   CloudActionError,
   subscribeBlockedUsers,
   unblockUser,
   updateMyProfile,
+  upsertUsernameAuthHint,
 } from '../../lib/firestoreChat';
 import { useTheme } from '../../lib/theme';
+import { validatePassword } from '../../shared/validation';
 import type { AuthUser, ThemePreference, UserSummary } from '../../types/chat';
 import { Avatar } from '../Avatar';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -52,6 +57,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Blocked users
   const [blockedUsers, setBlockedUsers] = useState<UserSummary[]>([]);
+
+  // Password change (for email/username + password accounts)
+  const [showChangePw, setShowChangePw] = useState(false);
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmNewPw, setConfirmNewPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState('');
+  const [pwError, setPwError] = useState('');
 
   // Dialog
   const [confirmLogout, setConfirmLogout] = useState(false);
@@ -120,13 +134,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     await unblockUser(user.id, userId);
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwBusy) return;
+    const fbUser = auth.currentUser;
+    if (!fbUser || !fbUser.email) return;
+
+    setPwError('');
+    setPwFeedback('');
+    if (!curPw) {
+      setPwError('Vui lòng nhập mật khẩu hiện tại.');
+      return;
+    }
+    const pCheck = validatePassword(newPw);
+    if (!pCheck.valid) {
+      setPwError(pCheck.error || 'Mật khẩu mới chưa hợp lệ.');
+      return;
+    }
+    if (newPw !== confirmNewPw) {
+      setPwError(vi.auth.passwordMismatch);
+      return;
+    }
+
+    setPwBusy(true);
+    try {
+      const cred = EmailAuthProvider.credential(fbUser.email, curPw);
+      await reauthenticateWithCredential(fbUser, cred);
+      await updatePassword(fbUser, newPw);
+      if (!isSyntheticAuthEmail(fbUser.email)) {
+        const wrapped = await encryptAuthEmailForUsername(user.username, newPw, fbUser.email);
+        await upsertUsernameAuthHint({
+          uid: user.id,
+          username: user.username,
+          encryptedEmail: wrapped.encryptedEmail,
+          iv: wrapped.iv,
+        });
+      }
+      setCurPw('');
+      setNewPw('');
+      setConfirmNewPw('');
+      setShowChangePw(false);
+      setPwFeedback('Đã cập nhật mật khẩu');
+      setTimeout(() => setPwFeedback(''), 2500);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setPwError('Mật khẩu hiện tại chưa đúng.');
+      } else if (code === 'auth/too-many-requests') {
+        setPwError('Bạn đã thử quá nhiều lần. Vui lòng thử lại sau.');
+      } else {
+        setPwError('Không thể đổi mật khẩu lúc này.');
+      }
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
   const themeOptions: Array<{ value: ThemePreference; label: string; icon: React.ReactNode }> = [
     { value: 'dark', label: vi.settings.themeDark, icon: <Moon className="w-4 h-4" /> },
     { value: 'light', label: vi.settings.themeLight, icon: <Sun className="w-4 h-4" /> },
     { value: 'system', label: vi.settings.themeSystem, icon: <Monitor className="w-4 h-4" /> },
   ];
 
-  const googleEmail = auth.currentUser?.email;
+  const fbEmail = auth.currentUser?.email;
+  const visibleAccountEmail = fbEmail && !isSyntheticAuthEmail(fbEmail) ? fbEmail : null;
+  const hasPasswordProvider = Boolean(
+    auth.currentUser?.providerData?.some((p) => p.providerId === 'password')
+  );
 
   return (
     <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#0A0A0A]">
@@ -305,20 +379,108 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
         </section>
 
-        {/* Cloud Account Info */}
-        <section className="space-y-2.5 pt-4 border-t border-black/8 dark:border-white/8">
+        {/* Cloud Account Info & Security */}
+        <section className="space-y-3 pt-4 border-t border-black/8 dark:border-white/8">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4" />
             <h2 className="text-sm font-semibold">Tài khoản Google Cloud</h2>
           </div>
           <div className="p-3.5 rounded-2xl bg-[#F7F7F7] dark:bg-[#141414] space-y-1">
-            {googleEmail && (
-              <p className="text-sm font-medium truncate">{googleEmail}</p>
+            {visibleAccountEmail ? (
+              <p className="text-sm font-medium truncate">{visibleAccountEmail}</p>
+            ) : (
+              <p className="text-sm font-medium truncate">
+                Đăng nhập bằng @{user.username} và mật khẩu
+              </p>
             )}
             <p className="text-xs text-[#595959] dark:text-[#B8B8B8] leading-relaxed">
               Tài khoản, danh bạ và lịch sử trò chuyện của bạn được đồng bộ bảo mật qua Google Cloud Firestore.
             </p>
           </div>
+
+          {hasPasswordProvider && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowChangePw((v) => !v);
+                    setPwError('');
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#EFEFEF] dark:bg-[#181818] text-xs font-semibold inline-flex items-center gap-2 hover:opacity-90"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{showChangePw ? 'Đóng đổi mật khẩu' : 'Đổi mật khẩu'}</span>
+                </button>
+                {pwFeedback && (
+                  <span className="text-xs font-medium text-[#595959] dark:text-[#B8B8B8] inline-flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5" />
+                    {pwFeedback}
+                  </span>
+                )}
+              </div>
+
+              {showChangePw && (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="p-3.5 rounded-2xl bg-[#F7F7F7] dark:bg-[#141414] space-y-3"
+                >
+                  <div>
+                    <label htmlFor="cur-pw" className="block text-xs font-medium mb-1">
+                      Mật khẩu hiện tại
+                    </label>
+                    <input
+                      id="cur-pw"
+                      type="password"
+                      autoComplete="current-password"
+                      value={curPw}
+                      onChange={(e) => setCurPw(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0D0D0D] border border-black/10 dark:border-white/10 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="new-pw" className="block text-xs font-medium mb-1">
+                      Mật khẩu mới
+                    </label>
+                    <input
+                      id="new-pw"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      placeholder={vi.auth.passwordPlaceholder}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0D0D0D] border border-black/10 dark:border-white/10 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="confirm-new-pw" className="block text-xs font-medium mb-1">
+                      Nhập lại mật khẩu mới
+                    </label>
+                    <input
+                      id="confirm-new-pw"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmNewPw}
+                      onChange={(e) => setConfirmNewPw(e.target.value)}
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0D0D0D] border border-black/10 dark:border-white/10 text-sm"
+                    />
+                  </div>
+                  {pwError && (
+                    <p role="alert" className="text-xs font-medium underline">
+                      {pwError}
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={pwBusy}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] text-xs font-semibold disabled:opacity-50"
+                  >
+                    {pwBusy ? 'Đang cập nhật…' : 'Cập nhật mật khẩu'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
         </section>
 
         {/* PWA Install & Update */}

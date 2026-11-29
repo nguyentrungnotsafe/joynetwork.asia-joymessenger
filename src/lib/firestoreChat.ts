@@ -153,12 +153,78 @@ export function subscribeMyProfile(
   );
 }
 
+export async function isUsernameAvailable(rawUsername: string): Promise<boolean> {
+  const uCheck = validateUsername(rawUsername);
+  if (!uCheck.valid) return false;
+  const path = `usernames/${uCheck.normalized}`;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', uCheck.normalized));
+    return !snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function getUsernameAuthHint(
+  rawUsername: string
+): Promise<{ encryptedEmail: string; iv: string } | null> {
+  const uCheck = validateUsername(rawUsername);
+  if (!uCheck.valid) return null;
+  const path = `username_hints/${uCheck.normalized}`;
+  try {
+    const snap = await getDoc(doc(db, 'username_hints', uCheck.normalized));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (typeof data.encryptedEmail === 'string' && typeof data.iv === 'string') {
+      return { encryptedEmail: data.encryptedEmail, iv: data.iv };
+    }
+    return null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function upsertUsernameAuthHint(params: {
+  uid: string;
+  username: string;
+  encryptedEmail: string;
+  iv: string;
+}): Promise<void> {
+  const uCheck = validateUsername(params.username);
+  if (!uCheck.valid) return;
+  const hintRef = doc(db, 'username_hints', uCheck.normalized);
+  const path = `username_hints/${uCheck.normalized}`;
+  try {
+    const existingSnap = await getDoc(hintRef);
+    const nowTs = serverTimestamp();
+    if (existingSnap.exists()) {
+      await updateDoc(hintRef, {
+        encryptedEmail: params.encryptedEmail,
+        iv: params.iv,
+        updatedAt: nowTs,
+      });
+    } else {
+      await setDoc(hintRef, {
+        uid: params.uid,
+        encryptedEmail: params.encryptedEmail,
+        iv: params.iv,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
 export async function claimUsernameAndCreateProfile(params: {
   firebaseUser: FirebaseUser;
   rawUsername: string;
   rawDisplayName: string;
+  contactEmail?: string;
+  authEmailHint?: { encryptedEmail: string; iv: string } | null;
 }): Promise<AuthUser> {
-  const { firebaseUser, rawUsername, rawDisplayName } = params;
+  const { firebaseUser, rawUsername, rawDisplayName, contactEmail, authEmailHint } = params;
   const uCheck = validateUsername(rawUsername);
   if (!uCheck.valid) {
     throw new CloudActionError(uCheck.error || 'Tên người dùng không hợp lệ.', 'username');
@@ -180,6 +246,12 @@ export async function claimUsernameAndCreateProfile(params: {
   const profileRef = doc(db, 'profiles', uid);
   const usernameRef = doc(db, 'usernames', username);
   const privateRef = doc(db, 'users_private', uid);
+  const hintRef = doc(db, 'username_hints', username);
+
+  const safeEmail =
+    contactEmail !== undefined
+      ? contactEmail.trim().toLowerCase().slice(0, 254)
+      : (firebaseUser.email || '').slice(0, 254);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -216,10 +288,20 @@ export async function claimUsernameAndCreateProfile(params: {
 
       tx.set(privateRef, {
         uid,
-        email: (firebaseUser.email || '').slice(0, 254),
+        email: safeEmail,
         createdAt: nowTs,
         updatedAt: nowTs,
       });
+
+      if (authEmailHint) {
+        tx.set(hintRef, {
+          uid,
+          encryptedEmail: authEmailHint.encryptedEmail,
+          iv: authEmailHint.iv,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        });
+      }
     });
   } catch (err) {
     if (err instanceof CloudActionError) throw err;

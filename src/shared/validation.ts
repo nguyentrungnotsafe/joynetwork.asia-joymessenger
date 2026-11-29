@@ -48,6 +48,35 @@ export function validateDisplayName(raw: string): { valid: boolean; cleaned: str
   return { valid: true, cleaned };
 }
 
+export const RESERVED_AUTH_EMAIL_DOMAIN = 'auth.joymessenger.app';
+
+export function looksLikeEmail(raw: string): boolean {
+  const trimmed = raw.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0) return false;
+  const domain = trimmed.slice(atIdx + 1);
+  return domain.includes('.') && !trimmed.includes(' ');
+}
+
+export function validateEmail(raw: string): { valid: boolean; normalized: string; error?: string } {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    return { valid: false, normalized, error: 'Vui lòng nhập email.' };
+  }
+  if (normalized.length > 254) {
+    return { valid: false, normalized, error: 'Email quá dài (tối đa 254 ký tự).' };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized)) {
+    return { valid: false, normalized, error: 'Email chưa đúng định dạng.' };
+  }
+  const domain = normalized.split('@')[1] || '';
+  if (domain === RESERVED_AUTH_EMAIL_DOMAIN || domain.endsWith(`.${RESERVED_AUTH_EMAIL_DOMAIN}`)) {
+    return { valid: false, normalized, error: 'Email này thuộc tên miền nội bộ, vui lòng dùng email khác.' };
+  }
+  return { valid: true, normalized };
+}
+
+
 export function buildDirectPairKey(userIdA: string, userIdB: string): string {
   return userIdA < userIdB ? `${userIdA}:${userIdB}` : `${userIdB}:${userIdA}`;
 }

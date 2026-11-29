@@ -128,7 +128,11 @@ export default function App() {
           localStorage.removeItem(key);
         }
       }
-      window.history.replaceState(null, '', '/');
+      window.history.replaceState(
+        null,
+        '',
+        window.location.pathname + window.location.search
+      );
     } catch {
       // ignore
     }

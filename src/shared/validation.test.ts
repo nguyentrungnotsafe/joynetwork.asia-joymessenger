@@ -6,10 +6,12 @@ import {
   computeMessageStatus,
   formatFileSize,
   formatMessageDateDivider,
+  looksLikeEmail,
   mergePaginatedMessages,
   normalizeUsername,
   sortConversations,
   validateDisplayName,
+  validateEmail,
   validatePassword,
   validateUsername,
 } from './validation';
@@ -121,4 +123,18 @@ test('formatFileSize formats bytes, KB, and MB', () => {
   assert.equal(formatFileSize(512), '512 B');
   assert.equal(formatFileSize(2048), '2.0 KB');
   assert.equal(formatFileSize(5 * 1024 * 1024), '5.0 MB');
+});
+
+test('looksLikeEmail and validateEmail enforce valid format and reserved domain', () => {
+  assert.equal(looksLikeEmail('minhanh'), false);
+  assert.equal(looksLikeEmail('@minhanh'), false);
+  assert.equal(looksLikeEmail('MinhAnh@gmail.com'), true);
+
+  const ok = validateEmail('  MinhAnh@Gmail.Com ');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.normalized, 'minhanh@gmail.com');
+
+  assert.equal(validateEmail('not-an-email').valid, false);
+  assert.equal(validateEmail('u.minhanh@auth.joymessenger.app').valid, false);
+  assert.equal(validateEmail('someone@sub.auth.joymessenger.app').valid, false);
 });

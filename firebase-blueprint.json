@@ -10,6 +10,19 @@
       },
       "required": ["uid", "createdAt"]
     },
+    "UsernameAuthHint": {
+      "title": "UsernameAuthHint",
+      "description": "Zero-PII PBKDF2+AES-GCM encrypted auth email hint enabling @username + password login for email-registered accounts without exposing email addresses.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "encryptedEmail": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "iv": { "type": "string", "minLength": 8, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "encryptedEmail", "iv", "createdAt", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Public-facing Joy Messenger profile keyed by Firebase Auth UID. Contains zero PII (no email).",
@@ -40,7 +53,7 @@
     },
     "UserPrivate": {
       "title": "UserPrivate",
-      "description": "Owner-only PII record storing Google email separately from public profiles.",
+      "description": "Owner-only PII record storing real email (empty string for username-only accounts) separately from public profiles.",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
@@ -211,6 +224,10 @@
     "/usernames/{username}": {
       "schema": { "$ref": "#/entities/UsernameClaim" },
       "description": "Exact lookup mapping normalized @username to uid."
+    },
+    "/username_hints/{username}": {
+      "schema": { "$ref": "#/entities/UsernameAuthHint" },
+      "description": "Zero-PII AES-GCM encrypted auth email hints keyed by normalized @username."
     },
     "/profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

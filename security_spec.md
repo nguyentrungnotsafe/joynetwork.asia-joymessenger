@@ -1,9 +1,9 @@
 # Joy Messenger Security Specification
 
 ## 1. Access & Data Invariants
-1. **Verified Auth & Default-Deny**: All Firestore access requires `request.auth != null && request.auth.token.email_verified == true`. Unmatched paths are denied by catch-all `match /{document=**} { allow read, write: if false; }`.
-2. **PII Isolation**: User email is stored exclusively in `/users_private/{userId}` (`allow read, create, update: if isOwner(userId)`). `/profiles/{userId}` and `/usernames/{username}` never store email or phone numbers and prohibit blanket `allow list`.
-3. **Username Ownership & Immutability**: `/usernames/{username}` can only be claimed once (`allow create` only when `!exists`, with `uid == request.auth.uid`, coupled atomically via `getAfter(/profiles/{uid})` and `profiles/{uid}` checking `existsAfter(/usernames/{username})`). Username cannot be reassigned or deleted by another user.
+1. **Non-Anonymous Auth & Default-Deny**: All protected Firestore operations require `request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous'` (supporting Google Sign-In and Email/Username + Password accounts). Unmatched paths are denied by catch-all `match /{document=**} { allow read, write: if false; }`.
+2. **PII Isolation**: User email is stored exclusively in `/users_private/{userId}` (`allow read, create, update: if isOwner(userId)`). `/profiles/{userId}`, `/usernames/{username}`, and `/username_hints/{username}` never store plaintext email or phone numbers and prohibit blanket `allow list`. `/username_hints/{username}` only stores PBKDF2+AES-256-GCM ciphertext authenticated by the user's own password.
+3. **Username Ownership & Immutability**: `/usernames/{username}` can only be claimed once (`allow create` only when `!exists`, with `uid == request.auth.uid`, coupled atomically via `getAfter(/profiles/{uid})` and `profiles/{uid}` checking `existsAfter(/usernames/{username})`). Exact `get` is permitted for pre-registration uniqueness checks while `allow list: if false` blocks enumeration. Username cannot be reassigned or deleted by another user.
 4. **Direct Chat Block Enforcement**: Creating a message in a direct conversation is denied if either participant has a block document (`/profiles/{otherUid}/blocks/{senderUid}` or `/profiles/{senderUid}/blocks/{otherUid}`).
 5. **Group RBAC & Membership Removal**:
    - Only `owner` and `admin` (stored in `conversations/{cid}.ownerUid` and `adminUids`) can add members, edit group info/pin, or remove lower-ranked members.
