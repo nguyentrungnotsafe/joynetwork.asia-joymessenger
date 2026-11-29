@@ -33,6 +33,8 @@ import {
 } from '../../shared/validation';
 import type { AuthUser } from '../../types/chat';
 import { JoyLogo } from '../JoyLogo';
+import { AuthErrorNotice } from './AuthErrorNotice';
+import { mapFirebaseAuthError, type AuthErrorState } from './authError';
 
 interface AuthFlowProps {
   firebaseUser: FirebaseUser | null;
@@ -43,50 +45,6 @@ interface AuthFlowProps {
 type AuthScreen = 'welcome' | 'login' | 'register' | 'forgot';
 type RegisterMethod = 'username' | 'email';
 
-function mapFirebaseAuthError(err: unknown, context: 'google' | 'login' | 'register' | 'forgot'): string {
-  const code = (err as any)?.code || '';
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Bạn đã đóng cửa sổ đăng nhập Google.';
-  }
-  if (code === 'auth/popup-blocked') {
-    return 'Trình duyệt đang chặn cửa sổ đăng nhập Google. Vui lòng cho phép popup rồi thử lại.';
-  }
-  if (code === 'auth/unauthorized-domain') {
-    const host = typeof window !== 'undefined' ? window.location.hostname : '';
-    return `Tên miền "${host}" chưa được cấp phép trong Firebase Authentication (Authorized domains). Hãy thêm tên miền này trong Firebase Console để đăng nhập.`;
-  }
-  if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-    return 'Phương thức đăng nhập Email/Mật khẩu chưa được bật trên dự án Firebase. Vui lòng bật Email/Password trong Firebase Console (Authentication → Sign-in method).';
-  }
-  if (code === 'auth/email-already-in-use') {
-    return 'Tài khoản hoặc email này đã được đăng ký. Vui lòng đăng nhập hoặc chọn thông tin khác.';
-  }
-  if (code === 'auth/invalid-email') {
-    return 'Email chưa đúng định dạng.';
-  }
-  if (code === 'auth/weak-password') {
-    return 'Mật khẩu quá yếu. Vui lòng chọn mật khẩu từ 8 ký tự trở lên.';
-  }
-  if (
-    code === 'auth/invalid-credential' ||
-    code === 'auth/wrong-password' ||
-    code === 'auth/user-not-found'
-  ) {
-    return vi.auth.invalidCredentials;
-  }
-  if (code === 'auth/too-many-requests') {
-    return 'Bạn đã thử quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.';
-  }
-  if (code === 'auth/network-request-failed') {
-    return 'Không thể kết nối tới máy chủ xác thực. Vui lòng kiểm tra kết nối mạng.';
-  }
-
-  if (context === 'google') return 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.';
-  if (context === 'forgot') return 'Không thể gửi email đặt lại mật khẩu lúc này. Vui lòng thử lại.';
-  if (context === 'register') return 'Không thể tạo tài khoản lúc này. Vui lòng thử lại.';
-  return 'Không thể đăng nhập lúc này. Vui lòng thử lại.';
-}
-
 export const AuthFlow: React.FC<AuthFlowProps> = ({
   firebaseUser,
   needsOnboarding,
@@ -95,7 +53,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
   const [screen, setScreen] = useState<AuthScreen>('welcome');
   const [registerMethod, setRegisterMethod] = useState<RegisterMethod>('username');
   const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState('');
+  const [authError, setAuthError] = useState<AuthErrorState | null>(null);
 
   // Login form state
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -145,14 +103,14 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
 
   const navigateScreen = (next: AuthScreen) => {
     setScreen(next);
-    setAuthError('');
+    setAuthError(null);
     setRegErrors({});
     setForgotMessage('');
   };
 
   const handleGoogleSignIn = async () => {
     if (authBusy) return;
-    setAuthError('');
+    setAuthError(null);
     setAuthBusy(true);
     try {
       await signInWithPopup(auth, googleAuthProvider);
@@ -169,22 +127,25 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
 
     const rawId = loginIdentifier.trim();
     if (!rawId) {
-      setAuthError('Vui lòng nhập tên người dùng hoặc email.');
+      setAuthError({ kind: 'generic', message: 'Vui lòng nhập tên người dùng hoặc email.' });
       return;
     }
     if (!loginPassword) {
-      setAuthError('Vui lòng nhập mật khẩu.');
+      setAuthError({ kind: 'generic', message: 'Vui lòng nhập mật khẩu.' });
       return;
     }
 
-    setAuthError('');
+    setAuthError(null);
     setAuthBusy(true);
 
     try {
       if (looksLikeEmail(rawId)) {
         const emailCheck = validateEmail(rawId);
         if (!emailCheck.valid) {
-          setAuthError(emailCheck.error || 'Email chưa đúng định dạng.');
+          setAuthError({
+            kind: 'generic',
+            message: emailCheck.error || 'Email chưa đúng định dạng.',
+          });
           return;
         }
         const cred = await signInWithEmailAndPassword(auth, emailCheck.normalized, loginPassword);
@@ -223,7 +184,10 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
       } else {
         const uCheck = validateUsername(rawId);
         if (!uCheck.valid) {
-          setAuthError(uCheck.error || 'Tên người dùng không hợp lệ.');
+          setAuthError({
+            kind: 'generic',
+            message: uCheck.error || 'Tên người dùng không hợp lệ.',
+          });
           return;
         }
 
@@ -237,7 +201,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
             hint.iv
           );
           if (!authEmailToTry) {
-            setAuthError(vi.auth.invalidCredentials);
+            setAuthError({ kind: 'generic', message: vi.auth.invalidCredentials });
             return;
           }
         } else {
@@ -287,7 +251,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
     }
 
     setRegErrors({});
-    setAuthError('');
+    setAuthError(null);
     setAuthBusy(true);
 
     try {
@@ -325,15 +289,17 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
           setRegErrors({ form: err.message });
         }
       } else {
-        const msg = mapFirebaseAuthError(err, 'register');
-        if ((err as any)?.code === 'auth/email-already-in-use') {
+        const mapped = mapFirebaseAuthError(err, 'register');
+        if ((err as { code?: string } | null)?.code === 'auth/email-already-in-use') {
           if (registerMethod === 'email') {
             setRegErrors({ email: 'Email này đã được đăng ký. Vui lòng đăng nhập hoặc dùng email khác.' });
           } else {
             setRegErrors({ username: 'Tên người dùng này đã có người sử dụng.' });
           }
+        } else if (mapped.kind !== 'generic') {
+          setAuthError(mapped);
         } else {
-          setRegErrors({ form: msg });
+          setRegErrors({ form: mapped.message });
         }
       }
     } finally {
@@ -347,11 +313,11 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
 
     const emailCheck = validateEmail(forgotEmail);
     if (!emailCheck.valid) {
-      setAuthError(emailCheck.error || 'Email chưa đúng định dạng.');
+      setAuthError({ kind: 'generic', message: emailCheck.error || 'Email chưa đúng định dạng.' });
       return;
     }
 
-    setAuthError('');
+    setAuthError(null);
     setForgotMessage('');
     setAuthBusy(true);
 
@@ -413,7 +379,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
 
   const handleSwitchAccount = async () => {
     setOnboardErrors({});
-    setAuthError('');
+    setAuthError(null);
     await signOut(auth);
   };
 
@@ -603,14 +569,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
               </div>
             </div>
 
-            {authError && (
-              <p
-                role="alert"
-                className="text-sm font-medium bg-[#EFEFEF] dark:bg-[#242424] border border-black/15 dark:border-white/15 rounded-xl px-3.5 py-2.5"
-              >
-                {authError}
-              </p>
-            )}
+            {authError && <AuthErrorNotice error={authError} />}
 
             <button
               type="submit"
@@ -684,6 +643,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
               onClick={() => {
                 setRegisterMethod('username');
                 setRegErrors({});
+                setAuthError(null);
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
                 registerMethod === 'username'
@@ -700,6 +660,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
               onClick={() => {
                 setRegisterMethod('email');
                 setRegErrors({});
+                setAuthError(null);
               }}
               className={`min-h-[40px] rounded-lg text-sm font-medium transition-colors ${
                 registerMethod === 'email'
@@ -852,13 +813,11 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
               )}
             </div>
 
-            {(regErrors.form || authError) && (
-              <p
-                role="alert"
-                className="text-sm font-medium bg-[#EFEFEF] dark:bg-[#242424] border border-black/15 dark:border-white/15 rounded-xl px-3.5 py-2.5"
-              >
-                {regErrors.form || authError}
-              </p>
+            {(authError || regErrors.form) && (
+              <AuthErrorNotice
+                error={authError || { kind: 'generic', message: regErrors.form }}
+                onUsePasswordAuth={() => navigateScreen('login')}
+              />
             )}
 
             <button
@@ -943,14 +902,7 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
               />
             </div>
 
-            {authError && (
-              <p
-                role="alert"
-                className="text-sm font-medium bg-[#EFEFEF] dark:bg-[#242424] border border-black/15 dark:border-white/15 rounded-xl px-3.5 py-2.5"
-              >
-                {authError}
-              </p>
-            )}
+            {authError && <AuthErrorNotice error={authError} />}
 
             {forgotMessage && (
               <p
@@ -1026,12 +978,11 @@ export const AuthFlow: React.FC<AuthFlowProps> = ({
           </button>
 
           {authError && (
-            <p
-              role="alert"
-              className="mt-4 w-full text-sm font-medium bg-[#EFEFEF] dark:bg-[#242424] border border-black/15 dark:border-white/15 rounded-xl px-3.5 py-2.5 text-left"
-            >
-              {authError}
-            </p>
+            <AuthErrorNotice
+              error={authError}
+              onUsePasswordAuth={() => navigateScreen('login')}
+              className="mt-4"
+            />
           )}
 
           <p className="mt-6 text-xs leading-relaxed text-[#595959] dark:text-[#8E8E8E] max-w-xs">
