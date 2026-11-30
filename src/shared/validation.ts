@@ -250,6 +250,13 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   webm: 'video/webm',
   mov: 'video/quicktime',
   ogv: 'video/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  wav: 'audio/wav',
+  weba: 'audio/webm',
   pdf: 'application/pdf',
   txt: 'text/plain',
   csv: 'text/csv',
@@ -270,6 +277,17 @@ export const SUPPORTED_VIDEO_MIMES = new Set([
   'video/x-m4v',
   'video/ogg',
 ]);
+export const SUPPORTED_AUDIO_MIMES = new Set([
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+  'audio/aac',
+  'audio/webm',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/wave',
+]);
 export const SUPPORTED_DOC_MIMES = new Set([
   'application/pdf',
   'text/plain',
@@ -288,6 +306,7 @@ export function inferMimeType(file: { name: string; type?: string }): string {
   const rawType = (file.type || '').trim().toLowerCase().split(';')[0];
   if (rawType && rawType !== 'application/octet-stream') {
     if (rawType === 'image/jpg') return 'image/jpeg';
+    if (rawType === 'audio/x-m4a' || rawType === 'audio/m4a') return 'audio/mp4';
     return rawType;
   }
   const ext = file.name.trim().toLowerCase().split('.').pop() || '';
@@ -295,20 +314,53 @@ export function inferMimeType(file: { name: string; type?: string }): string {
 }
 
 export function isImageMimeType(mimeType: string): boolean {
-  return SUPPORTED_IMAGE_MIMES.has(mimeType.toLowerCase());
+  return SUPPORTED_IMAGE_MIMES.has(mimeType.toLowerCase().split(';')[0]);
 }
 
 export function isVideoMimeType(mimeType: string): boolean {
-  return SUPPORTED_VIDEO_MIMES.has(mimeType.toLowerCase());
+  return SUPPORTED_VIDEO_MIMES.has(mimeType.toLowerCase().split(';')[0]);
+}
+
+export function isAudioMimeType(mimeType: string): boolean {
+  return SUPPORTED_AUDIO_MIMES.has(mimeType.toLowerCase().split(';')[0]);
 }
 
 export function isSupportedUploadMimeType(
   mimeType: string,
   scope: 'message' | 'avatar' | 'group_avatar'
 ): boolean {
-  const lower = mimeType.toLowerCase();
+  const lower = mimeType.toLowerCase().split(';')[0];
   if (scope === 'avatar' || scope === 'group_avatar') {
     return SUPPORTED_IMAGE_MIMES.has(lower);
   }
-  return SUPPORTED_IMAGE_MIMES.has(lower) || SUPPORTED_VIDEO_MIMES.has(lower) || SUPPORTED_DOC_MIMES.has(lower);
+  return (
+    SUPPORTED_IMAGE_MIMES.has(lower) ||
+    SUPPORTED_VIDEO_MIMES.has(lower) ||
+    SUPPORTED_AUDIO_MIMES.has(lower) ||
+    SUPPORTED_DOC_MIMES.has(lower)
+  );
 }
+
+export function formatDurationSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatVoiceDurationMs(durationMs: number): string {
+  const safeMs = Math.max(0, Number.isFinite(durationMs) ? durationMs : 0);
+  return formatDurationSeconds(Math.round(safeMs / 1000));
+}
+
+export function computeVoiceInboxPreview(durationMs?: number | null): string {
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) {
+    return `Tin nhắn thoại · ${formatVoiceDurationMs(durationMs)}`;
+  }
+  return 'Tin nhắn thoại';
+}
+

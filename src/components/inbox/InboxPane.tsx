@@ -112,11 +112,15 @@ export const InboxPane: React.FC<InboxPaneProps> = ({
     let content = lm.body;
     if (lm.kind === 'image') {
       content = lm.body ? `Ảnh: ${lm.body}` : vi.inbox.sentPhoto;
+    } else if (lm.kind === 'voice') {
+      content = lm.body || vi.inbox.sentVoice;
+    } else if (lm.kind === 'call') {
+      content = lm.body || vi.calls.voiceCallTitle;
     } else if (lm.kind === 'file') {
       content = lm.body ? `Tệp: ${lm.body}` : vi.inbox.sentFile;
     }
 
-    if (lm.kind === 'system') {
+    if (lm.kind === 'system' || lm.kind === 'call') {
       return { text: content, isDraft: false };
     }
 

@@ -251,7 +251,8 @@ export async function uploadAvatarToFirestore(
 export async function uploadAttachmentToFirestore(
   file: File,
   conversationId: string,
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  voiceMeta?: { durationMs?: number | null; waveform?: number[] | null }
 ): Promise<AttachmentInfo> {
   const user = auth.currentUser;
   if (!user) {
@@ -327,6 +328,17 @@ export async function uploadAttachmentToFirestore(
     throw new Error('Tệp quá lớn để chia gói tải lên.');
   }
 
+  const cleanDurationMs =
+    typeof voiceMeta?.durationMs === 'number' && Number.isFinite(voiceMeta.durationMs)
+      ? Math.max(0, Math.min(310_000, Math.round(voiceMeta.durationMs)))
+      : null;
+  const cleanWaveform =
+    Array.isArray(voiceMeta?.waveform) && voiceMeta.waveform.length > 0
+      ? voiceMeta.waveform
+          .slice(0, 64)
+          .map((v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0))))
+      : null;
+
   const attachmentId = generateId();
   const safeName = (file.name || 'attachment').slice(0, 180);
   const attRef = doc(db, 'conversations', conversationId, 'attachments', attachmentId);
@@ -344,6 +356,8 @@ export async function uploadAttachmentToFirestore(
         chunkCount: chunks.length,
         width,
         height,
+        durationMs: cleanDurationMs,
+        waveform: cleanWaveform,
         conversationMemberUids: memberUids,
         createdAt: serverTimestamp(),
       });
@@ -390,6 +404,8 @@ export async function uploadAttachmentToFirestore(
     height,
     url,
     isImage: isImg,
+    ...(cleanDurationMs !== null ? { durationMs: cleanDurationMs } : {}),
+    ...(cleanWaveform ? { waveform: cleanWaveform } : {}),
   };
 }
 

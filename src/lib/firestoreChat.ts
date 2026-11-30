@@ -19,6 +19,8 @@ import {
 import {
   buildDirectPairKey,
   canManageGroupMember,
+  computeVoiceInboxPreview,
+  isAudioMimeType,
   sortConversations,
   validateDisplayName,
   validateUsername,
@@ -27,14 +29,19 @@ import {
 import type {
   AttachmentInfo,
   AuthUser,
+  CallEventInfo,
+  CallMode,
+  CallOutcome,
   ChatMessage,
   ContactItem,
   ConversationMemberInfo,
   ConversationPreview,
+  MessageKind,
   ReactionSummary,
   ReplyExcerpt,
   UserSummary,
 } from '../types/chat';
+import { formatCallInboxPreview } from './callState';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export class CloudActionError extends Error {
@@ -611,7 +618,7 @@ export function subscribeConversations(
               id: String(conv.lastMessageId),
               senderId: String(conv.lastMessageSenderId || ''),
               senderName: String(conv.lastMessageSenderName || ''),
-              kind: (conv.lastMessageKind || 'text') as 'text' | 'image' | 'file' | 'system',
+              kind: (conv.lastMessageKind || 'text') as MessageKind,
               body: String(conv.lastMessageBody || ''),
               deletedForAll: Boolean(conv.lastMessageDeleted),
               createdAt: toMs(conv.lastMessageAt),
@@ -1224,10 +1231,11 @@ export function subscribeConversationMessages(params: {
         senderUsername: String(m.senderUsername || 'user'),
         senderAvatarUrl: m.senderAvatarUrl ? String(m.senderAvatarUrl) : null,
         clientMessageId: String(m.clientMessageId || m.id),
-        kind: (m.kind || 'text') as 'text' | 'image' | 'file' | 'system',
+        kind: (m.kind || 'text') as MessageKind,
         body: deletedAt ? '' : String(m.body || ''),
         replyTo: m.replyTo ? (m.replyTo as ReplyExcerpt) : null,
         attachment: deletedAt ? null : (m.attachment as AttachmentInfo | null) ?? null,
+        callInfo: m.callInfo ? (m.callInfo as CallEventInfo) : null,
         reactions,
         editedAt: toNullableMs(m.editedAt),
         deletedForAllAt: deletedAt,
@@ -1285,11 +1293,15 @@ export async function sendMessageToFirestore(params: {
     throw new CloudActionError('Tin nhắn không được để trống.');
   }
 
-  const kind: 'text' | 'image' | 'file' = attachment
+  const kind: MessageKind = attachment
     ? attachment.isImage
       ? 'image'
-      : 'file'
+      : isAudioMimeType(attachment.mimeType)
+        ? 'voice'
+        : 'file'
     : 'text';
+  const lastPreviewBody =
+    cleanedBody || (kind === 'voice' ? computeVoiceInboxPreview(attachment?.durationMs) : '');
   const msgId = generateUuid();
   const convRef = doc(db, 'conversations', conversationId);
   const msgRef = doc(db, 'conversations', conversationId, 'messages', msgId);
@@ -1360,7 +1372,7 @@ export async function sendMessageToFirestore(params: {
         lastMessageSenderId: myProfile.id,
         lastMessageSenderName: myProfile.displayName.slice(0, 64),
         lastMessageKind: kind,
-        lastMessageBody: cleanedBody,
+        lastMessageBody: lastPreviewBody,
         lastMessageDeleted: false,
         lastMessageAt: nowTs,
         updatedAt: nowTs,
@@ -1379,6 +1391,107 @@ export async function sendMessageToFirestore(params: {
   } catch (err) {
     if (err instanceof CloudActionError) throw err;
     handleFirestoreError(err, OperationType.WRITE, `conversations/${conversationId}/messages/${msgId}`);
+  }
+}
+
+export async function recordCallHistoryEventInFirestore(params: {
+  conversationId: string;
+  myProfile: AuthUser;
+  callId: string;
+  mode: CallMode;
+  outcome: CallOutcome;
+  durationSec: number;
+  callerUid: string;
+  calleeUid: string;
+}): Promise<void> {
+  const { conversationId, myProfile, callId, mode, outcome, callerUid, calleeUid } = params;
+  const safeDuration = Math.max(0, Math.min(86400, Math.round(params.durationSec || 0)));
+  const msgId = `call_${callId}`;
+  const convRef = doc(db, 'conversations', conversationId);
+  const msgRef = doc(db, 'conversations', conversationId, 'messages', msgId);
+  const callRef = doc(db, 'calls', callId);
+  const myMemberRef = doc(db, 'conversations', conversationId, 'members', myProfile.id);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [convSnap, callSnap, existingMsgSnap, myMemberSnap] = await Promise.all([
+        tx.get(convRef),
+        tx.get(callRef),
+        tx.get(msgRef),
+        tx.get(myMemberRef),
+      ]);
+
+      if (!convSnap.exists() || !callSnap.exists()) return;
+      if (existingMsgSnap.exists()) return;
+
+      const callData = callSnap.data();
+      if (callData.historyMessageId) return;
+
+      const conv = convSnap.data();
+      const memberUids: string[] = Array.isArray(conv.memberUids) ? conv.memberUids : [];
+      if (!memberUids.includes(myProfile.id)) return;
+
+      const newSeq = Number(conv.lastSeq || 0) + 1;
+      const nowTs = serverTimestamp();
+      const previewText = formatCallInboxPreview({
+        mode,
+        outcome,
+        isCaller: callerUid === myProfile.id,
+      });
+
+      tx.set(msgRef, {
+        conversationId,
+        seq: newSeq,
+        senderId: myProfile.id,
+        senderName: myProfile.displayName.slice(0, 64),
+        senderUsername: myProfile.username.slice(0, 24),
+        senderAvatarUrl: myProfile.avatarUrl ?? null,
+        clientMessageId: msgId.slice(0, 128),
+        kind: 'call',
+        body: '',
+        replyTo: null,
+        attachment: null,
+        callInfo: {
+          callId,
+          mode,
+          outcome,
+          durationSec: safeDuration,
+          callerUid,
+          calleeUid,
+        },
+        editedAt: null,
+        deletedForAllAt: null,
+        conversationMemberUids: memberUids,
+        createdAt: nowTs,
+      });
+
+      tx.update(convRef, {
+        lastSeq: newSeq,
+        lastMessageId: msgId,
+        lastMessageSenderId: myProfile.id,
+        lastMessageSenderName: myProfile.displayName.slice(0, 64),
+        lastMessageKind: 'call',
+        lastMessageBody: previewText,
+        lastMessageDeleted: false,
+        lastMessageAt: nowTs,
+        updatedAt: nowTs,
+      });
+
+      tx.update(callRef, {
+        historyMessageId: msgId,
+        updatedAt: nowTs,
+      });
+
+      if (myMemberSnap.exists()) {
+        const curRead = Number(myMemberSnap.data().lastReadSeq || 0);
+        tx.update(myMemberRef, {
+          lastReadSeq: Math.max(curRead, newSeq),
+          lastReadAt: nowTs,
+        });
+      }
+    });
+  } catch {
+    // Idempotent: if peer logged the event slightly earlier, do not surface duplicate error
   }
 }
 

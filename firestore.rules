@@ -63,6 +63,14 @@ service cloud.firestore {
         || exists(/databases/$(database)/documents/profiles/$(senderUid)/blocks/$(otherUid));
     }
 
+    function getCall(callId) {
+      return get(/databases/$(database)/documents/calls/$(callId)).data;
+    }
+
+    function isTerminalCallStatus(status) {
+      return status in ['ended', 'declined', 'missed', 'busy', 'cancelled', 'failed'];
+    }
+
     // =========================================================
     // ENTITY VALIDATORS
     // =========================================================
@@ -145,7 +153,7 @@ service cloud.firestore {
         && (data.lastMessageId == null || isValidId(data.lastMessageId))
         && (data.lastMessageSenderId == null || isValidId(data.lastMessageSenderId))
         && (data.lastMessageSenderName == null || (data.lastMessageSenderName is string && data.lastMessageSenderName.size() <= 64))
-        && (data.lastMessageKind == null || data.lastMessageKind in ['text', 'image', 'file', 'system'])
+        && (data.lastMessageKind == null || data.lastMessageKind in ['text', 'image', 'file', 'voice', 'call', 'system'])
         && (data.lastMessageBody == null || (data.lastMessageBody is string && data.lastMessageBody.size() <= 4000))
         && data.lastMessageDeleted is bool
         && (data.lastMessageAt == null || data.lastMessageAt is timestamp)
@@ -185,6 +193,20 @@ service cloud.firestore {
         && data.joinedAt is timestamp;
     }
 
+    function isValidCallInfoMap(info) {
+      return info is map
+        && info.keys().hasAll(['callId', 'mode', 'outcome', 'durationSec', 'callerUid', 'calleeUid'])
+        && info.keys().hasOnly(['callId', 'mode', 'outcome', 'durationSec', 'callerUid', 'calleeUid'])
+        && isValidId(info.callId)
+        && info.mode in ['voice', 'video']
+        && info.outcome in ['connected', 'missed', 'declined', 'busy', 'cancelled', 'failed']
+        && info.durationSec is int
+        && info.durationSec >= 0
+        && info.durationSec <= 86400
+        && isValidId(info.callerUid)
+        && isValidId(info.calleeUid);
+    }
+
     function isValidMessage(data, conversationId) {
       return data.keys().hasAll([
           'conversationId', 'seq', 'senderId', 'senderName', 'senderUsername',
@@ -194,7 +216,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'conversationId', 'seq', 'senderId', 'senderName', 'senderUsername',
           'senderAvatarUrl', 'clientMessageId', 'kind', 'body', 'replyTo',
-          'attachment', 'editedAt', 'deletedForAllAt', 'conversationMemberUids', 'createdAt'
+          'attachment', 'callInfo', 'editedAt', 'deletedForAllAt', 'conversationMemberUids', 'createdAt'
         ])
         && data.conversationId == conversationId
         && data.seq is int
@@ -210,11 +232,12 @@ service cloud.firestore {
         && data.clientMessageId is string
         && data.clientMessageId.size() >= 1
         && data.clientMessageId.size() <= 128
-        && data.kind in ['text', 'image', 'file', 'system']
+        && data.kind in ['text', 'image', 'file', 'voice', 'call', 'system']
         && data.body is string
         && data.body.size() <= 4000
         && (data.replyTo == null || data.replyTo is map)
         && (data.attachment == null || data.attachment is map)
+        && (!('callInfo' in data) || data.callInfo == null || isValidCallInfoMap(data.callInfo))
         && (data.editedAt == null || data.editedAt is timestamp)
         && (data.deletedForAllAt == null || data.deletedForAllAt is timestamp)
         && isNonEmptyUidList(data.conversationMemberUids)
@@ -267,7 +290,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'conversationId', 'uploaderUid', 'originalName', 'mimeType', 'sizeBytes',
-          'chunkCount', 'width', 'height', 'conversationMemberUids', 'createdAt'
+          'chunkCount', 'width', 'height', 'durationMs', 'waveform', 'conversationMemberUids', 'createdAt'
         ])
         && data.conversationId == conversationId
         && isValidId(data.uploaderUid)
@@ -285,6 +308,8 @@ service cloud.firestore {
         && data.chunkCount <= 50
         && (data.width == null || (data.width is int && data.width >= 1 && data.width <= 16384))
         && (data.height == null || (data.height is int && data.height >= 1 && data.height <= 16384))
+        && (!('durationMs' in data) || data.durationMs == null || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 310000))
+        && (!('waveform' in data) || data.waveform == null || (data.waveform is list && data.waveform.size() <= 64 && (data.waveform.size() == 0 || data.waveform[0] is int)))
         && isNonEmptyUidList(data.conversationMemberUids)
         && data.createdAt is timestamp;
     }
@@ -308,6 +333,74 @@ service cloud.firestore {
         && data.data.size() >= 1
         && data.data.size() <= 550000
         && isNonEmptyUidList(data.conversationMemberUids)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCallSession(data, callId) {
+      return data.keys().hasAll([
+          'callId', 'conversationId', 'callerUid', 'calleeUid', 'participantUids',
+          'callerDeviceId', 'calleeDeviceId', 'mode', 'answerMode', 'status',
+          'calleeRinging', 'callerVideoEnabled', 'calleeVideoEnabled',
+          'offerSdp', 'answerSdp', 'callerHeartbeatAt', 'calleeHeartbeatAt',
+          'connectedAt', 'endedAt', 'historyMessageId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'callId', 'conversationId', 'callerUid', 'calleeUid', 'participantUids',
+          'callerDeviceId', 'calleeDeviceId', 'mode', 'answerMode', 'status',
+          'calleeRinging', 'callerVideoEnabled', 'calleeVideoEnabled',
+          'offerSdp', 'answerSdp', 'callerHeartbeatAt', 'calleeHeartbeatAt',
+          'connectedAt', 'endedAt', 'historyMessageId', 'createdAt', 'updatedAt'
+        ])
+        && data.callId == callId
+        && isValidId(data.conversationId)
+        && isValidId(data.callerUid)
+        && isValidId(data.calleeUid)
+        && data.callerUid != data.calleeUid
+        && data.participantUids is list
+        && data.participantUids.size() == 2
+        && data.participantUids[0] is string
+        && data.participantUids[1] is string
+        && data.participantUids.hasAll([data.callerUid, data.calleeUid])
+        && isValidId(data.callerDeviceId)
+        && (data.calleeDeviceId == null || isValidId(data.calleeDeviceId))
+        && data.mode in ['voice', 'video']
+        && (data.answerMode == null || data.answerMode in ['video', 'audio'])
+        && data.status in ['ringing', 'connecting', 'connected', 'ended', 'declined', 'missed', 'busy', 'cancelled', 'failed']
+        && data.calleeRinging is bool
+        && data.callerVideoEnabled is bool
+        && data.calleeVideoEnabled is bool
+        && (data.offerSdp == null || (data.offerSdp is string && data.offerSdp.size() <= 32768))
+        && (data.answerSdp == null || (data.answerSdp is string && data.answerSdp.size() <= 32768))
+        && data.callerHeartbeatAt is timestamp
+        && (data.calleeHeartbeatAt == null || data.calleeHeartbeatAt is timestamp)
+        && (data.connectedAt == null || data.connectedAt is timestamp)
+        && (data.endedAt == null || data.endedAt is timestamp)
+        && (data.historyMessageId == null || isValidId(data.historyMessageId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCallCandidate(data, callId) {
+      return data.keys().hasAll([
+          'callId', 'senderUid', 'senderDeviceId', 'participantUids',
+          'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'callId', 'senderUid', 'senderDeviceId', 'participantUids',
+          'candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'
+        ])
+        && data.callId == callId
+        && isValidId(data.senderUid)
+        && isValidId(data.senderDeviceId)
+        && data.participantUids is list
+        && data.participantUids.size() == 2
+        && data.participantUids[0] is string
+        && data.participantUids[1] is string
+        && data.candidate is string
+        && data.candidate.size() >= 1
+        && data.candidate.size() <= 2048
+        && (data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (data.sdpMLineIndex == null || (data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32))
         && data.createdAt is timestamp;
     }
 
@@ -460,7 +553,7 @@ service cloud.firestore {
     }
 
     // =========================================================
-    // CONVERSATIONS, MEMBERS, MESSAGES, REACTIONS
+    // CONVERSATIONS, MEMBERS, MESSAGES, REACTIONS, ATTACHMENTS
     // =========================================================
 
     match /conversations/{conversationId} {
@@ -522,7 +615,11 @@ service cloud.firestore {
             && incoming().lastMessageId != null
             && incoming().lastMessageSenderId == request.auth.uid
             && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(incoming().lastMessageId))
-            && (existing().type == 'group' || !isBlockedInDirect(existing(), request.auth.uid))
+            && (
+              existing().type == 'group'
+              || incoming().lastMessageKind == 'call'
+              || !isBlockedInDirect(existing(), request.auth.uid)
+            )
           )
           ||
           // Action 2: Sender edits/recalls latest message preview
@@ -569,17 +666,14 @@ service cloud.firestore {
             && incoming().lastMessageKind == 'system'
             && existsAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(incoming().lastMessageId))
             && (
-              // Owner has full membership & role control
               existing().ownerUid == request.auth.uid
               ||
-              // Admin can add members or remove non-admin regular members (cannot alter owner or admins)
               (
                 (request.auth.uid in existing().adminUids)
                 && incoming().ownerUid == existing().ownerUid
                 && incoming().adminUids == existing().adminUids
               )
               ||
-              // Non-owner member leaving self
               (
                 existing().ownerUid != request.auth.uid
                 && !(request.auth.uid in incoming().memberUids)
@@ -623,7 +717,6 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().joinedAt == existing().joinedAt
           && (
-            // Action 1: Member updates own read/pin/mute/archive/draft/typing state
             (
               request.auth.uid == memberUid
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -633,7 +726,6 @@ service cloud.firestore {
               && incoming().lastReadSeq >= existing().lastReadSeq
             )
             ||
-            // Action 2: Owner/admin updates role or syncs conversationMemberUids during membership change
             (
               getConversation(conversationId).type == 'group'
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -647,7 +739,6 @@ service cloud.firestore {
                   && incoming().role == existing().role
                 )
                 || (
-                  // Self leave: leaving member syncs conversationMemberUids without changing others' roles
                   request.auth.uid != memberUid
                   && !(request.auth.uid in incoming().conversationMemberUids)
                   && incoming().role == existing().role
@@ -676,7 +767,7 @@ service cloud.firestore {
           && isValidId(conversationId)
           && isValidId(messageId)
           && isConversationMember(conversationId)
-          && (request.auth.uid in existing().conversationMemberUids);
+          && (resource == null || (request.auth.uid in existing().conversationMemberUids));
         allow list: if isAuthenticatedUser() && (request.auth.uid in existing().conversationMemberUids);
 
         allow create: if isAuthenticatedUser()
@@ -692,12 +783,24 @@ service cloud.firestore {
           && incoming().seq == getConversationAfter(conversationId).lastSeq
           && (
             incoming().kind == 'system'
+            || incoming().kind == 'call'
             || incoming().body.size() > 0
             || incoming().attachment != null
           )
           && (
+            incoming().kind != 'call'
+            || (
+              ('callInfo' in incoming())
+              && incoming().callInfo != null
+              && messageId == ('call_' + incoming().callInfo.callId)
+              && exists(/databases/$(database)/documents/calls/$(incoming().callInfo.callId))
+              && (request.auth.uid in getCall(incoming().callInfo.callId).participantUids)
+            )
+          )
+          && (
             !exists(/databases/$(database)/documents/conversations/$(conversationId))
             || getConversation(conversationId).type == 'group'
+            || incoming().kind == 'call'
             || !isBlockedInDirect(getConversation(conversationId), request.auth.uid)
           );
 
@@ -713,20 +816,18 @@ service cloud.firestore {
           && incoming().kind == existing().kind
           && incoming().createdAt == existing().createdAt
           && (
-            // Action 1: Sender edits text message
             (
               existing().senderId == request.auth.uid
-              && existing().kind != 'system'
+              && !(existing().kind in ['system', 'call', 'voice'])
               && existing().deletedForAllAt == null
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body', 'editedAt'])
               && incoming().body.size() >= 1
               && incoming().editedAt == request.time
             )
             ||
-            // Action 2: Sender recalls message for everyone
             (
               existing().senderId == request.auth.uid
-              && existing().kind != 'system'
+              && !(existing().kind in ['system', 'call'])
               && existing().deletedForAllAt == null
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                 'body', 'attachment', 'deletedForAllAt'
@@ -736,7 +837,6 @@ service cloud.firestore {
               && incoming().deletedForAllAt == request.time
             )
             ||
-            // Action 3: Shrink conversationMemberUids when removing/leaving group member (never exposes pre-join msgs)
             (
               getConversation(conversationId).type == 'group'
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['conversationMemberUids'])
@@ -758,7 +858,7 @@ service cloud.firestore {
           && isValidId(conversationId)
           && isValidId(reactionId)
           && isConversationMember(conversationId)
-          && (request.auth.uid in existing().conversationMemberUids);
+          && (resource == null || (request.auth.uid in existing().conversationMemberUids));
         allow list: if isAuthenticatedUser() && (request.auth.uid in existing().conversationMemberUids);
 
         allow create: if isAuthenticatedUser()
@@ -836,6 +936,149 @@ service cloud.firestore {
 
           allow update, delete: if false;
         }
+      }
+    }
+
+    // =========================================================
+    // 1:1 VOICE & VIDEO CALL SIGNALING
+    // =========================================================
+
+    match /calls/{callId} {
+      allow get: if isAuthenticatedUser()
+        && isValidId(callId)
+        && (request.auth.uid in existing().participantUids);
+      allow list: if isAuthenticatedUser() && (request.auth.uid in existing().participantUids);
+
+      allow create: if isAuthenticatedUser()
+        && isValidId(callId)
+        && isValidCallSession(incoming(), callId)
+        && incoming().callerUid == request.auth.uid
+        && incoming().calleeDeviceId == null
+        && incoming().answerMode == null
+        && incoming().answerSdp == null
+        && incoming().status == 'ringing'
+        && incoming().calleeRinging == false
+        && incoming().connectedAt == null
+        && incoming().endedAt == null
+        && incoming().historyMessageId == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().callerHeartbeatAt == request.time
+        && isConversationMember(incoming().conversationId)
+        && getConversation(incoming().conversationId).type == 'direct'
+        && (incoming().calleeUid in getConversation(incoming().conversationId).memberUids)
+        && !isBlockedInDirect(getConversation(incoming().conversationId), request.auth.uid);
+
+      allow update: if isAuthenticatedUser()
+        && isValidId(callId)
+        && isValidCallSession(incoming(), callId)
+        && (request.auth.uid in existing().participantUids)
+        && incoming().callId == existing().callId
+        && incoming().conversationId == existing().conversationId
+        && incoming().callerUid == existing().callerUid
+        && incoming().calleeUid == existing().calleeUid
+        && incoming().participantUids == existing().participantUids
+        && incoming().callerDeviceId == existing().callerDeviceId
+        && incoming().mode == existing().mode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Terminal state guard: once settled, only allow idempotent historyMessageId link once
+          (
+            isTerminalCallStatus(existing().status)
+            && existing().historyMessageId == null
+            && incoming().historyMessageId == ('call_' + callId)
+            && incoming().status == existing().status
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['historyMessageId', 'updatedAt'])
+          )
+          ||
+          (
+            !isTerminalCallStatus(existing().status)
+            && (
+              // Action C1: Callee acknowledges ringing
+              (
+                existing().status == 'ringing'
+                && request.auth.uid == existing().calleeUid
+                && incoming().calleeRinging == true
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'calleeRinging', 'calleeHeartbeatAt', 'updatedAt'
+                ])
+              )
+              ||
+              // Action C2: Callee claims call on a specific device and supplies SDP answer
+              (
+                existing().status == 'ringing'
+                && request.auth.uid == existing().calleeUid
+                && existing().calleeDeviceId == null
+                && incoming().status == 'connecting'
+                && incoming().calleeDeviceId is string
+                && incoming().answerMode in ['video', 'audio']
+                && incoming().answerSdp is string
+                && incoming().answerSdp.size() >= 10
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'calleeDeviceId', 'answerMode', 'answerSdp',
+                  'calleeVideoEnabled', 'calleeHeartbeatAt', 'updatedAt'
+                ])
+              )
+              ||
+              // Action C3: Transition connecting -> connected
+              (
+                existing().status == 'connecting'
+                && incoming().status == 'connected'
+                && incoming().connectedAt == request.time
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'connectedAt', 'callerHeartbeatAt', 'calleeHeartbeatAt', 'updatedAt'
+                ])
+              )
+              ||
+              // Action C4: ICE restart SDP / video track toggle / heartbeat during non-terminal call
+              (
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'offerSdp', 'answerSdp', 'callerVideoEnabled', 'calleeVideoEnabled',
+                  'callerHeartbeatAt', 'calleeHeartbeatAt', 'updatedAt'
+                ])
+              )
+              ||
+              // Action C5: Settle call to terminal status
+              (
+                isTerminalCallStatus(incoming().status)
+                && incoming().endedAt == request.time
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'status', 'endedAt', 'updatedAt'
+                ])
+                && (
+                  (existing().status == 'ringing' && incoming().status == 'cancelled' && request.auth.uid == existing().callerUid)
+                  || (existing().status == 'ringing' && incoming().status == 'missed')
+                  || (existing().status == 'ringing' && incoming().status in ['declined', 'busy'] && request.auth.uid == existing().calleeUid)
+                  || (existing().status in ['connecting', 'connected'] && incoming().status == 'ended')
+                  || incoming().status == 'failed'
+                )
+              )
+            )
+          )
+        );
+
+      allow delete: if false;
+
+      match /candidates/{candidateId} {
+        allow get: if isAuthenticatedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && (request.auth.uid in getCall(callId).participantUids);
+        allow list: if isAuthenticatedUser() && (request.auth.uid in existing().participantUids);
+
+        allow create: if isAuthenticatedUser()
+          && isValidId(callId)
+          && isValidId(candidateId)
+          && isValidCallCandidate(incoming(), callId)
+          && incoming().senderUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/calls/$(callId))
+          && (request.auth.uid in getCall(callId).participantUids)
+          && incoming().participantUids == getCall(callId).participantUids
+          && !isTerminalCallStatus(getCall(callId).status);
+
+        allow update, delete: if false;
       }
     }
 

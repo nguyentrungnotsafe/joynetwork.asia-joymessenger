@@ -20,18 +20,22 @@
    - Every `allow list` expression evaluates only `resource.data` against `request.auth.uid` (no `get()`/`exists()` calls).
 9. **Conversation-Scoped Media & Immutable Avatars**:
    - `/avatars/{avatarId}` permits direct `get` for authenticated users (`allow list: if false`), immutable `create` only with `uid == request.auth.uid` and bounded size (`<= 700,000` base64 chars).
-   - `/conversations/{cid}/attachments/{aid}` and `/chunks/{chunkId}` enforce `isConversationMember(cid)` on both `get` and `create`, disallow `list` (`allow list: if false`), and cap each chunk well below the 1 MiB document limit (`<= 550,000` chars).
+   - `/conversations/{cid}/attachments/{aid}` and `/chunks/{chunkId}` enforce `isConversationMember(cid)` on both `get` and `create`, disallow `list` (`allow list: if false`), and cap each chunk well below the 1 MiB document limit (`<= 550,000` chars), including voice audio chunks (`durationMs` and `waveform` bounded).
+10. **Authoritative 1:1 Call Signaling & Terminal State Locking**:
+   - `/calls/{callId}` is scoped strictly to `participantUids` (2 distinct members of a direct conversation), denies blocked direct conversations, validates all state transitions, prevents multi-device hijack once `calleeDeviceId` is claimed, and locks terminal states (`ended`, `declined`, `missed`, `busy`, `cancelled`, `failed`) except for a single atomic `historyMessageId` marker (`call_<callId>`).
+   - `/calls/{callId}/candidates/{candidateId}` requires `senderUid == request.auth.uid`, parent `/calls/{callId}` membership, and non-terminal call status; `allow list` checks only `resource.data.participantUids` without `get()`/`exists()`.
 
 ## 2. Adversarial "Dirty Dozen" Payloads Tested
-1. Unauthenticated read/write to `/profiles`, `/conversations`, `/messages`.
-2. Email-unverified token attempting profile creation or message send.
-3. Spoofed `senderId` in message creation (`senderId != request.auth.uid`).
+1. Unauthenticated read/write to `/profiles`, `/conversations`, `/messages`, `/calls`.
+2. Anonymous token attempting profile creation, message send, or call signaling.
+3. Spoofed `senderId` in message creation or `callerUid` in call creation (`!= request.auth.uid`).
 4. Claiming another user's `@username` or overwriting an existing `/usernames/{username}`.
-5. Reading another user's `/users_private/{otherUid}` or `/profiles/{otherUid}/contacts` / `blocks` / `hiddenMessages`.
-6. Listing `/profiles` or `/usernames` (`allow list: if false`).
+5. Reading another user's `/users_private/{otherUid}` or `/profiles/{otherUid}/contacts` / `blocks` / `hiddenMessages`, or eavesdropping on another pair's `/calls/{callId}` or ICE candidates.
+6. Listing `/profiles`, `/usernames`, `/calls` without `participantUids`, or `/attachments`.
 7. Regular group `member` attempting to promote themselves to `admin`/`owner` or edit group title.
-8. Non-sender attempting to edit or recall (`deletedForAllAt`) someone else's message.
-9. Blocked user attempting to send a direct message (`exists(/profiles/{otherUid}/blocks/{uid})`).
-10. Backdated/forged `createdAt` or `editedAt` (`!= request.time`).
-11. Unbounded `memberUids` (> 50) or unexpected extra fields injected into documents.
-12. Removed group member attempting `get` or `list` on `/conversations/{cid}/messages`.
+8. Non-sender attempting to edit or recall (`deletedForAllAt`) someone else's message or voice note, or attempting to edit a `call` history card.
+9. Blocked user attempting to send a direct message or initiate a `/calls/{callId}` invite (`exists(/profiles/{otherUid}/blocks/{uid})`).
+10. Backdated/forged `createdAt`, `updatedAt`, `editedAt`, or `endedAt` (`!= request.time`), or mutating a terminal call back to `'ringing'`/`'connected'`.
+11. Unbounded `memberUids` (> 50), unbounded `offerSdp` (> 32 KB), or shadow fields injected into documents.
+12. Second device of callee attempting to overwrite an already-claimed `calleeDeviceId` on `/calls/{callId}`.
+

@@ -121,11 +121,43 @@ export async function downloadAuthenticatedFile(url: string, filename: string): 
   setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
 }
 
+export interface IceConfigResponse {
+  iceServers: RTCIceServer[];
+  iceTransportPolicy: RTCIceTransportPolicy;
+  hasTurn: boolean;
+  ttlSeconds?: number;
+}
+
+const DEFAULT_FALLBACK_ICE: IceConfigResponse = {
+  iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }],
+  iceTransportPolicy: 'all',
+  hasTurn: false,
+};
+
+export async function fetchIceServers(options?: {
+  relayOnly?: boolean;
+}): Promise<IceConfigResponse> {
+  const qs = options?.relayOnly ? '?relayOnly=1' : '';
+  try {
+    const data = await apiFetch<IceConfigResponse>(`/api/rtc/ice-servers${qs}`);
+    if (Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+      return data;
+    }
+    return DEFAULT_FALLBACK_ICE;
+  } catch {
+    // Graceful STUN fallback when hosted statically without Express API
+    return options?.relayOnly
+      ? { ...DEFAULT_FALLBACK_ICE, iceTransportPolicy: 'relay' }
+      : DEFAULT_FALLBACK_ICE;
+  }
+}
+
 async function uploadViaFirestore(
   file: File,
   scope: 'message' | 'avatar' | 'group_avatar',
   onProgress?: (percent: number) => void,
-  conversationId?: string
+  conversationId?: string,
+  voiceMeta?: { durationMs?: number | null; waveform?: number[] | null }
 ): Promise<AttachmentInfo> {
   try {
     if (scope === 'avatar' || scope === 'group_avatar') {
@@ -134,7 +166,7 @@ async function uploadViaFirestore(
     if (!conversationId) {
       throw new ApiError('Thiếu thông tin cuộc trò chuyện để tải tệp lên.', 400);
     }
-    return await uploadAttachmentToFirestore(file, conversationId, onProgress);
+    return await uploadAttachmentToFirestore(file, conversationId, onProgress, voiceMeta);
   } catch (err) {
     if (err instanceof ApiError) throw err;
     throw new ApiError(
@@ -148,18 +180,26 @@ export async function uploadFileWithProgress(
   file: File,
   scope: 'message' | 'avatar' | 'group_avatar',
   onProgress?: (percent: number) => void,
-  options?: { conversationId?: string }
+  options?: {
+    conversationId?: string;
+    durationMs?: number | null;
+    waveform?: number[] | null;
+  }
 ): Promise<AttachmentInfo> {
   const canFallbackToFirestore =
     scope === 'avatar' || scope === 'group_avatar' || Boolean(options?.conversationId);
+  const voiceMeta =
+    options?.durationMs !== undefined || options?.waveform !== undefined
+      ? { durationMs: options.durationMs, waveform: options.waveform }
+      : undefined;
 
   if (!API_BASE && staticUploadFallbackMode && canFallbackToFirestore) {
-    return uploadViaFirestore(file, scope, onProgress, options?.conversationId);
+    return uploadViaFirestore(file, scope, onProgress, options?.conversationId, voiceMeta);
   }
 
   const token = await getFirebaseIdToken();
   try {
-    return await new Promise<AttachmentInfo>((resolve, reject) => {
+    const uploaded = await new Promise<AttachmentInfo>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', resolveApiUrl('/api/uploads'), true);
       xhr.setRequestHeader('X-Requested-With', 'JoyMessenger');
@@ -202,6 +242,14 @@ export async function uploadFileWithProgress(
       formData.append('file', file);
       xhr.send(formData);
     });
+
+    return {
+      ...uploaded,
+      ...(typeof options?.durationMs === 'number' ? { durationMs: Math.round(options.durationMs) } : {}),
+      ...(Array.isArray(options?.waveform) && options.waveform.length > 0
+        ? { waveform: options.waveform }
+        : {}),
+    };
   } catch (err) {
     const isStaticMissingApi =
       err instanceof ApiError &&
@@ -214,7 +262,7 @@ export async function uploadFileWithProgress(
       if (!API_BASE) {
         staticUploadFallbackMode = true;
       }
-      return uploadViaFirestore(file, scope, onProgress, options?.conversationId);
+      return uploadViaFirestore(file, scope, onProgress, options?.conversationId, voiceMeta);
     }
 
     if (err instanceof ApiError && err.message === 'STATIC_HOST_NO_API') {

@@ -11,36 +11,48 @@ import {
   EyeOff,
   FileText,
   Info,
+  Mic,
   MoreHorizontal,
   Paperclip,
+  Pause,
   Pencil,
+  Phone,
   Pin,
+  Play,
   Reply,
   RotateCcw,
   Search,
   Send,
   SmilePlus,
+  Square,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
 import { ApiError, downloadAuthenticatedFile, uploadFileWithProgress } from '../../lib/api';
 import { vi } from '../../i18n/vi';
+import { isVoiceHoldCancelGesture, isVoiceHoldLockGesture } from '../../lib/voiceRecorder';
 import {
   computeMessageStatus,
+  formatDurationSeconds,
   formatFileSize,
   formatMessageClock,
   formatMessageDateDivider,
   inferMimeType,
+  isAudioMimeType,
   isImageMimeType,
   isSupportedUploadMimeType,
   isVideoMimeType,
 } from '../../shared/validation';
-import type { AttachmentInfo, ChatMessage, ConversationPreview } from '../../types/chat';
+import type { AttachmentInfo, CallMode, ChatMessage, ConversationPreview } from '../../types/chat';
 import { Avatar } from '../Avatar';
 import { AuthImage } from '../ui/AuthImage';
 import { AuthVideo } from '../ui/AuthVideo';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ImageViewer } from '../ui/ImageViewer';
+import { CallEventCard } from './CallEventCard';
+import { VoiceMessageBubble } from './VoiceMessageBubble';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
@@ -64,15 +76,19 @@ interface ChatViewProps {
   typingNames: string[];
   draftText: string;
   isOnline: boolean;
+  isCallMicActive?: boolean;
+  callInterruptNonce?: number;
   onDraftChange: (conversationId: string, text: string) => void;
   onBack?: () => void;
   onOpenDetails: () => void;
+  onStartCall?: (conversation: ConversationPreview, mode: CallMode) => void;
   onLoadOlder: () => Promise<void>;
   onSendMessage: (params: {
     conversationId: string;
     body: string;
     replyToMessageId?: string | null;
     attachment?: AttachmentInfo | null;
+    clientMessageId?: string;
   }) => Promise<void>;
   onRetryMessage: (msg: ChatMessage) => Promise<void>;
   onEditMessage: (messageId: string, body: string) => Promise<void>;
@@ -81,6 +97,7 @@ interface ChatViewProps {
   onPinMessage: (conversationId: string, messageId: string | null) => Promise<void>;
   onTypingSignal: (conversationId: string, isTyping: boolean) => void;
   onMarkRead: (conversationId: string, seq: number) => void;
+  onRecordingStateChange?: (isRecording: boolean) => void;
 }
 
 function renderTextWithLinks(text: string, isOutgoing: boolean) {
@@ -116,9 +133,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   typingNames,
   draftText,
   isOnline,
+  isCallMicActive = false,
+  callInterruptNonce = 0,
   onDraftChange,
   onBack,
   onOpenDetails,
+  onStartCall,
   onLoadOlder,
   onSendMessage,
   onRetryMessage,
@@ -128,6 +148,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onPinMessage,
   onTypingSignal,
   onMarkRead,
+  onRecordingStateChange,
 }) => {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
@@ -140,6 +161,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [downloadFailedMsgId, setDownloadFailedMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+  const [confirmDiscardRecording, setConfirmDiscardRecording] = useState(false);
+
+  // Voice preview playback state
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewProgressSec, setPreviewProgressSec] = useState(0);
+
+  // Optional press-and-hold gesture tracking (tap-first stays default)
+  const holdTimerRef = useRef<number | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const holdEngagedRef = useRef(false);
+  const [holdHintMode, setHoldHintMode] = useState<'none' | 'holding' | 'cancel' | 'lock'>('none');
 
   // In-chat search
   const [searchOpen, setSearchOpen] = useState(false);
@@ -158,6 +192,37 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const prevConvIdRef = useRef<string>(conversation.id);
   const prevMsgCountRef = useRef<number>(messages.length);
   const lastTypingSentRef = useRef<number>(0);
+
+  const voiceRecorder = useVoiceRecorder({
+    conversationId: conversation.id,
+    isCallMicActive,
+    onSendVoiceMessage: async ({ conversationId: cid, attachment, clientMessageId }) => {
+      const replyTarget = replyTo;
+      setReplyTo(null);
+      await onSendMessage({
+        conversationId: cid,
+        body: '',
+        replyToMessageId: replyTarget?.id ?? null,
+        attachment,
+        clientMessageId,
+      });
+    },
+  });
+
+  useEffect(() => {
+    onRecordingStateChange?.(voiceRecorder.stage === 'recording');
+  }, [voiceRecorder.stage, onRecordingStateChange]);
+
+  useEffect(() => {
+    if (callInterruptNonce > 0) {
+      voiceRecorder.interruptToPreview();
+    }
+  }, [callInterruptNonce, voiceRecorder.interruptToPreview]);
+
+  useEffect(() => {
+    setPreviewPlaying(false);
+    setPreviewProgressSec(0);
+  }, [voiceRecorder.previewUrl]);
 
   // Reset per-chat ephemeral UI when switching conversations
   useEffect(() => {
@@ -232,9 +297,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (activeMenuMsgId || reactionPickerMsgId) {
+        if (activeMenuMsgId || reactionPickerMsgId || headerMenuOpen) {
           setActiveMenuMsgId(null);
           setReactionPickerMsgId(null);
+          setHeaderMenuOpen(false);
         } else if (searchOpen) {
           setSearchOpen(false);
         } else if (editingMsg) {
@@ -248,6 +314,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const onClick = () => {
       setActiveMenuMsgId(null);
       setReactionPickerMsgId(null);
+      setHeaderMenuOpen(false);
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('click', onClick);
@@ -255,7 +322,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('click', onClick);
     };
-  }, [activeMenuMsgId, reactionPickerMsgId, searchOpen, editingMsg, replyTo]);
+  }, [activeMenuMsgId, reactionPickerMsgId, headerMenuOpen, searchOpen, editingMsg, replyTo]);
 
   const handleScroll = useCallback(() => {
     const el = timelineRef.current;
@@ -512,15 +579,30 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return conversation.username ? `@${conversation.username}` : '';
   }, [typingNames, conversation]);
 
+  const canMakeDirectCall =
+    conversation.type === 'direct' &&
+    Boolean(onStartCall) &&
+    !conversation.blockedByMe &&
+    !conversation.blockedMe;
+
+  const handleBackClick = () => {
+    if (!onBack) return;
+    if (voiceRecorder.stage === 'recording') {
+      setConfirmDiscardRecording(true);
+      return;
+    }
+    onBack();
+  };
+
   return (
     <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#101010] relative">
       {/* Header */}
-      <header className="shrink-0 h-14 px-2 sm:px-4 flex items-center justify-between gap-2 bg-[#FFFFFF]/95 dark:bg-[#0A0A0A]/95 border-b border-black/8 dark:border-white/8 pt-safe z-20">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      <header className="shrink-0 h-14 px-2 sm:px-4 flex items-center justify-between gap-1.5 bg-[#FFFFFF]/95 dark:bg-[#0A0A0A]/95 border-b border-black/8 dark:border-white/8 pt-safe z-20">
+        <div className="flex items-center gap-1 min-w-0 flex-1">
           {onBack && (
             <button
               type="button"
-              onClick={onBack}
+              onClick={handleBackClick}
               aria-label="Quay lại hộp thư"
               className="md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
             >
@@ -530,7 +612,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <button
             type="button"
             onClick={onOpenDetails}
-            className="flex items-center gap-2.5 min-w-0 text-left py-1 px-1.5 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
+            className="flex items-center gap-2 min-w-0 text-left py-1 px-1 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
           >
             <Avatar
               name={conversation.title}
@@ -552,13 +634,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="relative flex items-center gap-0.5 shrink-0">
+          {conversation.type === 'direct' && onStartCall && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartCall(conversation, 'voice')}
+                disabled={!canMakeDirectCall || !isOnline}
+                aria-label={vi.calls.voiceCallLabel}
+                title={vi.calls.voiceCallLabel}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 shrink-0"
+              >
+                <Phone className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartCall(conversation, 'video')}
+                disabled={!canMakeDirectCall || !isOnline}
+                aria-label={vi.calls.videoCallLabel}
+                title={vi.calls.videoCallLabel}
+                className="hidden min-[380px]:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 shrink-0"
+              >
+                <Video className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
             aria-label={vi.chat.searchInChat}
             aria-expanded={searchOpen}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+            className={`${
+              conversation.type === 'direct' ? 'hidden min-[380px]:flex' : 'flex'
+            } min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0`}
           >
             <Search className="w-4 h-4" />
           </button>
@@ -566,10 +675,76 @@ export const ChatView: React.FC<ChatViewProps> = ({
             type="button"
             onClick={onOpenDetails}
             aria-label="Chi tiết cuộc trò chuyện"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+            className={`${
+              conversation.type === 'direct' ? 'hidden min-[380px]:flex' : 'flex'
+            } min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0`}
           >
             <Info className="w-4 h-4" />
           </button>
+
+          {/* Narrow screen conversation menu (<380px direct chats): moves Video Call + Search + Info here so Voice Call + Back + Contact Name stay crisp */}
+          {conversation.type === 'direct' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setHeaderMenuOpen((v) => !v);
+              }}
+              aria-label="Menu cuộc trò chuyện"
+              aria-expanded={headerMenuOpen}
+              className="min-[380px]:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+            >
+              <MoreHorizontal className="w-5 h-5" />
+            </button>
+          )}
+
+          {headerMenuOpen && (
+            <div
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute right-0 top-12 z-30 w-56 rounded-xl bg-[#FFFFFF] dark:bg-[#1C1C1C] border border-black/10 dark:border-white/12 shadow-xl py-1"
+            >
+              {onStartCall && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!canMakeDirectCall || !isOnline}
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    onStartCall(conversation, 'video');
+                  }}
+                  className="w-full min-h-[44px] px-3.5 flex items-center gap-2.5 text-sm text-left hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40"
+                >
+                  <Video className="w-4 h-4" />
+                  <span>{vi.calls.videoCallLabel}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setHeaderMenuOpen(false);
+                  setSearchOpen((v) => !v);
+                }}
+                className="w-full min-h-[44px] px-3.5 flex items-center gap-2.5 text-sm text-left hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <Search className="w-4 h-4" />
+                <span>{vi.chat.searchInChat}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setHeaderMenuOpen(false);
+                  onOpenDetails();
+                }}
+                className="w-full min-h-[44px] px-3.5 flex items-center gap-2.5 text-sm text-left hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <Info className="w-4 h-4" />
+                <span>Chi tiết cuộc trò chuyện</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -715,6 +890,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 );
               }
 
+              if (msg.kind === 'call' && !msg.deletedForAllAt) {
+                return (
+                  <React.Fragment key={msg.id}>
+                    {showDateDivider && (
+                      <div className="py-3 flex justify-center">
+                        <span className="text-xs font-medium text-[#595959] dark:text-[#B8B8B8] bg-[#EFEFEF] dark:bg-[#1B1B1B] px-3 py-1 rounded-full">
+                          {dateLabel}
+                        </span>
+                      </div>
+                    )}
+                    <CallEventCard
+                      msg={msg}
+                      currentUserId={currentUserId}
+                      canCallback={canMakeDirectCall && isOnline}
+                      onCallback={(mode) => onStartCall?.(conversation, mode)}
+                    />
+                  </React.Fragment>
+                );
+              }
+
               const isOutgoing = msg.senderId === currentUserId;
               const isGroupedPrev =
                 Boolean(prevMsg) &&
@@ -807,7 +1002,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             <p className="opacity-80 truncate">
                               {msg.replyTo.deletedForAll
                                 ? vi.chat.recalledPlaceholder
-                                : msg.replyTo.body || (msg.replyTo.kind === 'image' ? 'Ảnh' : 'Tệp đính kèm')}
+                                : msg.replyTo.body ||
+                                  (msg.replyTo.kind === 'image'
+                                    ? 'Ảnh'
+                                    : msg.replyTo.kind === 'voice'
+                                      ? vi.inbox.sentVoice
+                                      : 'Tệp đính kèm')}
                             </p>
                           </button>
                         )}
@@ -841,6 +1041,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                   className="w-full h-full object-cover"
                                 />
                               </button>
+                            ) : msg.kind === 'voice' || isAudioMimeType(msg.attachment.mimeType) ? (
+                              <VoiceMessageBubble
+                                messageId={msg.id}
+                                attachment={msg.attachment}
+                                isOutgoing={isOutgoing}
+                                isSending={msg.pendingState === 'sending'}
+                                isFailed={msg.pendingState === 'failed'}
+                                localError={msg.localError}
+                                onRetrySend={() => onRetryMessage(msg)}
+                              />
                             ) : isVideoMimeType(msg.attachment.mimeType) ? (
                               <AuthVideo
                                 src={msg.attachment.url}
@@ -1008,7 +1218,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                               <span>Sao chép</span>
                             </button>
                           )}
-                          {isOutgoing && msg.body && (
+                          {isOutgoing && msg.body && msg.kind !== 'voice' && msg.kind !== 'call' && (
                             <button
                               type="button"
                               role="menuitem"
@@ -1162,6 +1372,24 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         ) : (
           <div className="px-2.5 sm:px-4 py-2 space-y-2">
+            {/* Voice Mic Permission / Error Notice */}
+            {voiceRecorder.micError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#EFEFEF] dark:bg-[#1C1C1C] border border-black/15 dark:border-white/15 text-xs text-[#111111] dark:text-[#F5F5F5]"
+              >
+                <span className="leading-snug">{voiceRecorder.micError}</span>
+                <button
+                  type="button"
+                  onClick={voiceRecorder.clearMicError}
+                  aria-label="Đóng thông báo micro"
+                  className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Reply or Edit Context Banner */}
             {(replyTo || editingMsg) && (
               <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F7F7] dark:bg-[#171717] border border-black/8 dark:border-white/8">
@@ -1177,9 +1405,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       : replyTo!.body ||
                         (replyTo!.kind === 'image'
                           ? 'Ảnh'
-                          : replyTo!.attachment && isVideoMimeType(replyTo!.attachment.mimeType)
-                            ? 'Video'
-                            : 'Tệp đính kèm')}
+                          : replyTo!.kind === 'voice' ||
+                              (replyTo!.attachment && isAudioMimeType(replyTo!.attachment.mimeType))
+                            ? 'Tin nhắn thoại'
+                            : replyTo!.kind === 'call'
+                              ? 'Cuộc gọi'
+                              : replyTo!.attachment && isVideoMimeType(replyTo!.attachment.mimeType)
+                                ? 'Video'
+                                : 'Tệp đính kèm')}
                   </p>
                 </div>
                 <button
@@ -1198,7 +1431,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )}
 
             {/* Attachment Preview Bar */}
-            {pendingAttachment && (
+            {pendingAttachment && voiceRecorder.stage === 'idle' && (
               <div className="flex items-center gap-3 px-3 py-2 rounded-xl bg-[#F7F7F7] dark:bg-[#171717] border border-black/8 dark:border-white/8">
                 {pendingAttachment.previewUrl ? (
                   pendingAttachment.isVideo ? (
@@ -1256,57 +1489,333 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </div>
             )}
 
-            {/* Main Composer Row */}
-            <div className="flex items-end gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={Boolean(editingMsg) || !isOnline}
-                aria-label={vi.chat.attach}
-                title={vi.chat.uploadLimitHint}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-[#595959] dark:text-[#B8B8B8] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 shrink-0"
+            {/* Active Voice Recording Bar */}
+            {voiceRecorder.stage === 'recording' ? (
+              <div
+                role="region"
+                aria-label="Đang ghi âm tin nhắn thoại"
+                className="space-y-1.5"
               >
-                <Paperclip className="w-5 h-5" />
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-m4v,.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm,.m4v,.pdf,.txt,.csv,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleFileSelect(file);
-                  e.target.value = '';
-                }}
-                className="hidden"
-              />
+                {holdHintMode !== 'none' && (
+                  <p className="text-[11px] text-center text-[#595959] dark:text-[#B8B8B8]">
+                    {holdHintMode === 'cancel'
+                      ? 'Thả tay để hủy bản ghi'
+                      : holdHintMode === 'lock'
+                        ? 'Thả tay để khóa ghi âm'
+                        : `${vi.voice.holdCancelHint} · ${vi.voice.holdLockHint}`}
+                  </p>
+                )}
+                <div className="flex items-center gap-2 px-2.5 py-2 rounded-2xl bg-[#EFEFEF] dark:bg-[#191919] border border-black/12 dark:border-white/12">
+                  <button
+                    type="button"
+                    onClick={voiceRecorder.cancelRecording}
+                    aria-label={vi.voice.cancelLabel}
+                    className="min-h-[44px] px-3 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#0A0A0A] text-xs font-semibold text-[#111111] dark:text-[#F5F5F5] hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+                  >
+                    {vi.voice.cancelLabel}
+                  </button>
 
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={activeInputText}
-                onChange={(e) => handleComposerChange(e.target.value)}
-                onKeyDown={handleKeyDown}
-                onCompositionStart={() => {
-                  isComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  isComposingRef.current = false;
-                }}
-                placeholder={vi.chat.composerPlaceholder}
-                aria-label={vi.chat.composerPlaceholder}
-                className="flex-1 min-h-[44px] max-h-[132px] py-2.5 px-3.5 rounded-2xl bg-[#EFEFEF] dark:bg-[#191919] text-[16px] leading-[1.35] text-[#111111] dark:text-[#F5F5F5] placeholder:text-[#595959] dark:placeholder:text-[#8E8E8E] resize-none overflow-y-auto focus:outline-none focus:ring-1 focus:ring-[#111111] dark:focus:ring-[#F5F5F5]"
-              />
+                  <div className="flex-1 min-w-0 flex items-center gap-2.5 px-1">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full bg-[#111111] dark:bg-[#F5F5F5] animate-pulse shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="text-sm font-mono font-semibold tabular-nums text-[#111111] dark:text-[#F5F5F5] shrink-0">
+                      {formatDurationSeconds(Math.floor(voiceRecorder.elapsedMs / 1000))}
+                    </span>
+                    <div
+                      className="flex-1 min-w-0 h-7 flex items-center gap-[2px] overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      {voiceRecorder.liveWaveform.map((peak, i) => (
+                        <span
+                          key={i}
+                          className="flex-1 min-w-[2px] rounded-full bg-[#111111]/75 dark:bg-[#F5F5F5]/75 transition-all duration-100"
+                          style={{ height: `${Math.max(16, peak)}%` }}
+                        />
+                      ))}
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-[#595959] dark:text-[#8E8E8E] shrink-0 hidden sm:inline">
+                      {formatDurationSeconds(Math.floor(voiceRecorder.maxDurationMs / 1000))}
+                    </span>
+                  </div>
 
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={!canSend}
-                aria-label={editingMsg ? 'Lưu chỉnh sửa' : vi.chat.send}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] disabled:opacity-30 hover:opacity-90 active:scale-95 transition shrink-0"
+                  <button
+                    type="button"
+                    onClick={voiceRecorder.stopRecording}
+                    aria-label={vi.voice.stopLabel}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 active:scale-95 transition shrink-0"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>{vi.voice.stopLabel}</span>
+                  </button>
+                </div>
+              </div>
+            ) : voiceRecorder.stage === 'preview' ||
+              voiceRecorder.stage === 'sending' ||
+              voiceRecorder.stage === 'failed' ? (
+              <div
+                role="region"
+                aria-label="Xem trước tin nhắn thoại"
+                className="space-y-1.5"
               >
-                {editingMsg ? <Check className="w-5 h-5" /> : <Send className="w-4 h-4" />}
-              </button>
-            </div>
+                {voiceRecorder.previewUrl && (
+                  <audio
+                    ref={previewAudioRef}
+                    src={voiceRecorder.previewUrl}
+                    preload="metadata"
+                    onTimeUpdate={(e) => {
+                      setPreviewProgressSec(e.currentTarget.currentTime || 0);
+                    }}
+                    onEnded={() => {
+                      setPreviewPlaying(false);
+                      setPreviewProgressSec(0);
+                    }}
+                    onPause={() => setPreviewPlaying(false)}
+                    onPlay={() => setPreviewPlaying(true)}
+                  />
+                )}
+
+                {voiceRecorder.limitReached && !voiceRecorder.sendError && (
+                  <p className="text-[11px] text-[#595959] dark:text-[#B8B8B8] px-1">
+                    {vi.voice.limitReachedNotice}
+                  </p>
+                )}
+
+                {voiceRecorder.sendError && (
+                  <p className="text-xs font-medium text-[#111111] dark:text-[#F5F5F5] px-1">
+                    {voiceRecorder.sendError}
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2 px-2.5 py-2 rounded-2xl bg-[#EFEFEF] dark:bg-[#191919] border border-black/12 dark:border-white/12">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const audio = previewAudioRef.current;
+                      if (!audio) return;
+                      if (previewPlaying) {
+                        audio.pause();
+                      } else {
+                        audio.play().catch(() => {});
+                      }
+                    }}
+                    disabled={!voiceRecorder.previewUrl}
+                    aria-label={previewPlaying ? vi.voice.pauseLabel : vi.voice.playLabel}
+                    className="min-h-[44px] min-w-[44px] rounded-full bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] flex items-center justify-center shrink-0 hover:opacity-90"
+                  >
+                    {previewPlaying ? (
+                      <Pause className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    )}
+                  </button>
+
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center gap-[2px] h-6">
+                      {(voiceRecorder.previewWaveform.length > 0
+                        ? voiceRecorder.previewWaveform
+                        : Array.from({ length: 24 }, () => 35)
+                      ).map((peak, idx, arr) => {
+                        const totalSec = Math.max(0.5, voiceRecorder.previewDurationMs / 1000);
+                        const pct = Math.min(1, previewProgressSec / totalSec);
+                        const active = idx / arr.length <= pct;
+                        return (
+                          <span
+                            key={idx}
+                            className={`flex-1 min-w-[2px] rounded-full transition-colors ${
+                              active
+                                ? 'bg-[#111111] dark:bg-[#F5F5F5]'
+                                : 'bg-black/20 dark:bg-white/25'
+                            }`}
+                            style={{ height: `${Math.max(16, peak)}%` }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#595959] dark:text-[#B8B8B8]">
+                      <span>
+                        {voiceRecorder.stage === 'sending'
+                          ? `${vi.voice.sendingLabel} ${voiceRecorder.uploadProgress}%`
+                          : formatDurationSeconds(
+                              previewPlaying || previewProgressSec > 0
+                                ? Math.round(previewProgressSec)
+                                : Math.round(voiceRecorder.previewDurationMs / 1000)
+                            )}
+                      </span>
+                      <span>
+                        {formatDurationSeconds(Math.round(voiceRecorder.previewDurationMs / 1000))}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={voiceRecorder.cancelRecording}
+                    disabled={voiceRecorder.stage === 'sending'}
+                    aria-label={vi.voice.discardLabel}
+                    title={vi.voice.discardLabel}
+                    className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-[#595959] dark:text-[#B8B8B8] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => voiceRecorder.rerecord()}
+                    disabled={voiceRecorder.stage === 'sending'}
+                    aria-label={vi.voice.rerecordLabel}
+                    title={vi.voice.rerecordLabel}
+                    className="min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center text-[#595959] dark:text-[#B8B8B8] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 shrink-0"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => voiceRecorder.sendPreview()}
+                    disabled={voiceRecorder.stage === 'sending' || !isOnline}
+                    aria-label={
+                      voiceRecorder.stage === 'failed'
+                        ? vi.voice.retrySend
+                        : vi.voice.sendLabel
+                    }
+                    className="min-h-[44px] px-3.5 rounded-xl bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 hover:opacity-90 active:scale-95 transition shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">
+                      {voiceRecorder.stage === 'failed'
+                        ? vi.voice.retrySend
+                        : vi.voice.sendLabel}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Main Idle / Typing Composer Row */
+              <div className="space-y-1">
+                <div className="flex items-end gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={Boolean(editingMsg) || !isOnline}
+                    aria-label={vi.chat.attach}
+                    title={vi.chat.uploadLimitHint}
+                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-[#595959] dark:text-[#B8B8B8] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 shrink-0"
+                  >
+                    <Paperclip className="w-5 h-5" />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/x-m4v,.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm,.m4v,.pdf,.txt,.csv,.zip,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleFileSelect(file);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={activeInputText}
+                    onChange={(e) => handleComposerChange(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      isComposingRef.current = false;
+                    }}
+                    placeholder={vi.chat.composerPlaceholder}
+                    aria-label={vi.chat.composerPlaceholder}
+                    className="flex-1 min-h-[44px] max-h-[132px] py-2.5 px-3.5 rounded-2xl bg-[#EFEFEF] dark:bg-[#191919] text-[16px] leading-[1.35] text-[#111111] dark:text-[#F5F5F5] placeholder:text-[#595959] dark:placeholder:text-[#8E8E8E] resize-none overflow-y-auto focus:outline-none focus:ring-1 focus:ring-[#111111] dark:focus:ring-[#F5F5F5]"
+                  />
+
+                  {editingMsg || pendingAttachment || draftText.trim().length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleSubmit}
+                      disabled={!canSend}
+                      aria-label={editingMsg ? 'Lưu chỉnh sửa' : vi.chat.send}
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-[#111111] text-white dark:bg-[#F5F5F5] dark:text-[#0A0A0A] disabled:opacity-30 hover:opacity-90 active:scale-95 transition shrink-0"
+                    >
+                      {editingMsg ? <Check className="w-5 h-5" /> : <Send className="w-4 h-4" />}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!isOnline || isCallMicActive}
+                      aria-label={vi.voice.recordLabel}
+                      title={`${vi.voice.recordLabel} (${vi.voice.maxDurationHint})`}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 && e.pointerType === 'mouse') return;
+                        holdOriginRef.current = { x: e.clientX, y: e.clientY };
+                        holdEngagedRef.current = false;
+                        if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+                        holdTimerRef.current = window.setTimeout(() => {
+                          holdEngagedRef.current = true;
+                          setHoldHintMode('holding');
+                          void voiceRecorder.requestStartRecording();
+                        }, 340);
+                      }}
+                      onPointerMove={(e) => {
+                        if (!holdEngagedRef.current || !holdOriginRef.current) return;
+                        const dx = e.clientX - holdOriginRef.current.x;
+                        const dy = e.clientY - holdOriginRef.current.y;
+                        if (isVoiceHoldCancelGesture(dx)) {
+                          setHoldHintMode('cancel');
+                        } else if (isVoiceHoldLockGesture(dy)) {
+                          setHoldHintMode('lock');
+                          voiceRecorder.setIsLocked(true);
+                        } else {
+                          setHoldHintMode('holding');
+                        }
+                      }}
+                      onPointerUp={() => {
+                        if (holdTimerRef.current) {
+                          window.clearTimeout(holdTimerRef.current);
+                          holdTimerRef.current = null;
+                        }
+                        if (holdEngagedRef.current) {
+                          if (holdHintMode === 'cancel') {
+                            voiceRecorder.cancelRecording();
+                          } else if (holdHintMode === 'holding' && !voiceRecorder.isLocked) {
+                            voiceRecorder.stopRecording();
+                          }
+                          setHoldHintMode('none');
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        if (holdTimerRef.current) {
+                          window.clearTimeout(holdTimerRef.current);
+                          holdTimerRef.current = null;
+                        }
+                        holdEngagedRef.current = false;
+                        setHoldHintMode('none');
+                      }}
+                      onClick={() => {
+                        if (holdEngagedRef.current) {
+                          holdEngagedRef.current = false;
+                          return;
+                        }
+                        void voiceRecorder.requestStartRecording();
+                      }}
+                      className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-[#EFEFEF] text-[#111111] dark:bg-[#191919] dark:text-[#F5F5F5] border border-black/10 dark:border-white/12 disabled:opacity-35 hover:bg-black/10 dark:hover:bg-white/15 active:scale-95 transition shrink-0"
+                    >
+                      <Mic className="w-5 h-5" />
+                    </button>
+                  )}
+                </div>
+                {!editingMsg && !pendingAttachment && draftText.trim().length === 0 && (
+                  <p className="text-[11px] text-right text-[#595959] dark:text-[#8E8E8E] px-1">
+                    {vi.voice.recordLabel} · {vi.voice.maxDurationHint}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
       </footer>
@@ -1324,6 +1833,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
             await onDeleteMessage(confirmDeleteMsg.id, 'all');
             setConfirmDeleteMsg(null);
           }
+        }}
+      />
+
+      <ConfirmDialog
+        open={voiceRecorder.showMicExplainer}
+        title={vi.voice.micExplainTitle}
+        description={vi.voice.micExplainDesc}
+        confirmLabel={vi.voice.micExplainAllow}
+        cancelLabel={vi.voice.micExplainDeny}
+        onCancel={voiceRecorder.dismissMicExplainer}
+        onConfirm={() => {
+          void voiceRecorder.confirmMicExplainerAndStart();
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDiscardRecording}
+        title={vi.voice.discardConfirmTitle}
+        description={vi.voice.discardConfirmDesc}
+        confirmLabel={vi.voice.discardConfirmLeave}
+        cancelLabel={vi.voice.discardConfirmStay}
+        destructive
+        onCancel={() => setConfirmDiscardRecording(false)}
+        onConfirm={() => {
+          voiceRecorder.cancelRecording();
+          setConfirmDiscardRecording(false);
+          onBack?.();
         }}
       />
 

@@ -27,7 +27,30 @@ export interface AttachmentInfo {
   height: number | null;
   url: string;
   isImage: boolean;
+  durationMs?: number | null;
+  waveform?: number[] | null;
 }
+
+export type CallMode = 'voice' | 'video';
+
+export type CallOutcome =
+  | 'connected'
+  | 'missed'
+  | 'declined'
+  | 'busy'
+  | 'cancelled'
+  | 'failed';
+
+export interface CallEventInfo {
+  callId: string;
+  mode: CallMode;
+  outcome: CallOutcome;
+  durationSec: number;
+  callerUid: string;
+  calleeUid: string;
+}
+
+export type MessageKind = 'text' | 'image' | 'file' | 'voice' | 'call' | 'system';
 
 export interface ReactionSummary {
   emoji: string;
@@ -39,7 +62,7 @@ export interface ReplyExcerpt {
   id: string;
   senderId: string;
   senderName: string;
-  kind: 'text' | 'image' | 'file' | 'system';
+  kind: MessageKind;
   body: string;
   deletedForAll: boolean;
 }
@@ -53,10 +76,11 @@ export interface ChatMessage {
   senderUsername: string;
   senderAvatarUrl: string | null;
   clientMessageId: string;
-  kind: 'text' | 'image' | 'file' | 'system';
+  kind: MessageKind;
   body: string;
   replyTo: ReplyExcerpt | null;
   attachment: AttachmentInfo | null;
+  callInfo?: CallEventInfo | null;
   reactions: ReactionSummary[];
   editedAt: number | null;
   deletedForAllAt: number | null;
@@ -104,7 +128,7 @@ export interface ConversationPreview {
     id: string;
     senderId: string;
     senderName: string;
-    kind: 'text' | 'image' | 'file' | 'system';
+    kind: MessageKind;
     body: string;
     deletedForAll: boolean;
     createdAt: number;

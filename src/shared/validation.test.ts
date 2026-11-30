@@ -4,9 +4,13 @@ import {
   buildDirectPairKey,
   canManageGroupMember,
   computeMessageStatus,
+  computeVoiceInboxPreview,
+  formatDurationSeconds,
   formatFileSize,
   formatMessageDateDivider,
+  formatVoiceDurationMs,
   inferMimeType,
+  isAudioMimeType,
   isImageMimeType,
   isSupportedUploadMimeType,
   isVideoMimeType,
@@ -143,15 +147,31 @@ test('looksLikeEmail and validateEmail enforce valid format and reserved domain'
   assert.equal(validateEmail('someone@sub.auth.joymessenger.app').valid, false);
 });
 
-test('inferMimeType and upload mime helpers support photos, videos, and documents', () => {
+test('inferMimeType and upload mime helpers support photos, videos, audio voice messages, and documents', () => {
   assert.equal(inferMimeType({ name: 'clip.mp4', type: '' }), 'video/mp4');
   assert.equal(inferMimeType({ name: 'iphone.MOV', type: '' }), 'video/quicktime');
   assert.equal(inferMimeType({ name: 'photo.jpg', type: 'image/jpg' }), 'image/jpeg');
+  assert.equal(inferMimeType({ name: 'voice.m4a', type: 'audio/x-m4a' }), 'audio/mp4');
+  assert.equal(inferMimeType({ name: 'voice.webm', type: 'audio/webm;codecs=opus' }), 'audio/webm');
 
   assert.equal(isImageMimeType('image/webp'), true);
   assert.equal(isVideoMimeType('video/mp4'), true);
   assert.equal(isVideoMimeType('video/quicktime'), true);
+  assert.equal(isAudioMimeType('audio/mp4'), true);
+  assert.equal(isAudioMimeType('audio/webm;codecs=opus'), true);
   assert.equal(isSupportedUploadMimeType('video/mp4', 'message'), true);
+  assert.equal(isSupportedUploadMimeType('audio/mp4', 'message'), true);
+  assert.equal(isSupportedUploadMimeType('audio/mp4', 'avatar'), false);
   assert.equal(isSupportedUploadMimeType('video/mp4', 'avatar'), false);
   assert.equal(isSupportedUploadMimeType('image/png', 'group_avatar'), true);
+});
+
+test('duration and voice inbox preview formatting', () => {
+  assert.equal(formatDurationSeconds(0), '0:00');
+  assert.equal(formatDurationSeconds(18), '0:18');
+  assert.equal(formatDurationSeconds(300), '5:00');
+  assert.equal(formatDurationSeconds(3661), '1:01:01');
+  assert.equal(formatVoiceDurationMs(18_400), '0:18');
+  assert.equal(computeVoiceInboxPreview(18_000), 'Tin nhắn thoại · 0:18');
+  assert.equal(computeVoiceInboxPreview(null), 'Tin nhắn thoại');
 });

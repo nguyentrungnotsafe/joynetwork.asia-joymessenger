@@ -110,7 +110,7 @@
         "lastMessageId": { "type": ["string", "null"] },
         "lastMessageSenderId": { "type": ["string", "null"] },
         "lastMessageSenderName": { "type": ["string", "null"] },
-        "lastMessageKind": { "type": ["string", "null"] },
+        "lastMessageKind": { "type": ["string", "null"], "enum": ["text", "image", "file", "voice", "call", "system", null] },
         "lastMessageBody": { "type": ["string", "null"] },
         "lastMessageDeleted": { "type": "boolean" },
         "lastMessageAt": { "type": ["string", "null"], "format": "date-time" },
@@ -166,7 +166,7 @@
     },
     "Message": {
       "title": "Message",
-      "description": "Immutable/editable chat message ordered by conversation seq.",
+      "description": "Immutable/editable chat message ordered by conversation seq, including voice messages and deduplicated call events.",
       "type": "object",
       "properties": {
         "conversationId": { "type": "string" },
@@ -176,10 +176,11 @@
         "senderUsername": { "type": "string" },
         "senderAvatarUrl": { "type": ["string", "null"] },
         "clientMessageId": { "type": "string" },
-        "kind": { "type": "string", "enum": ["text", "image", "file", "system"] },
+        "kind": { "type": "string", "enum": ["text", "image", "file", "voice", "call", "system"] },
         "body": { "type": "string" },
         "replyTo": { "type": ["object", "null"] },
         "attachment": { "type": ["object", "null"] },
+        "callInfo": { "type": ["object", "null"] },
         "editedAt": { "type": ["string", "null"], "format": "date-time" },
         "deletedForAllAt": { "type": ["string", "null"], "format": "date-time" },
         "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
@@ -236,7 +237,7 @@
     },
     "CloudAttachment": {
       "title": "CloudAttachment",
-      "description": "Metadata for a conversation image, video, or document stored across bounded Firestore chunks.",
+      "description": "Metadata for a conversation image, video, voice message, or document stored across bounded Firestore chunks.",
       "type": "object",
       "properties": {
         "conversationId": { "type": "string" },
@@ -247,6 +248,8 @@
         "chunkCount": { "type": "integer" },
         "width": { "type": ["integer", "null"] },
         "height": { "type": ["integer", "null"] },
+        "durationMs": { "type": ["integer", "null"] },
+        "waveform": { "type": ["array", "null"], "maxItems": 64 },
         "conversationMemberUids": { "type": "array", "items": { "type": "string" }, "maxItems": 50 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -283,6 +286,87 @@
         "index",
         "data",
         "conversationMemberUids",
+        "createdAt"
+      ]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Authoritative 1:1 WebRTC signaling and lifecycle document scoped to direct conversation participants.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "callerUid": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" }, "maxItems": 2 },
+        "callerDeviceId": { "type": "string" },
+        "calleeDeviceId": { "type": ["string", "null"] },
+        "mode": { "type": "string", "enum": ["voice", "video"] },
+        "answerMode": { "type": ["string", "null"], "enum": ["voice", "video", "audio", null] },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "connecting", "connected", "ended", "declined", "missed", "busy", "cancelled", "failed"]
+        },
+        "calleeRinging": { "type": "boolean" },
+        "callerVideoEnabled": { "type": "boolean" },
+        "calleeVideoEnabled": { "type": "boolean" },
+        "offerSdp": { "type": ["string", "null"], "maxLength": 32768 },
+        "answerSdp": { "type": ["string", "null"], "maxLength": 32768 },
+        "callerHeartbeatAt": { "type": "string", "format": "date-time" },
+        "calleeHeartbeatAt": { "type": ["string", "null"], "format": "date-time" },
+        "connectedAt": { "type": ["string", "null"], "format": "date-time" },
+        "endedAt": { "type": ["string", "null"], "format": "date-time" },
+        "historyMessageId": { "type": ["string", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "callId",
+        "conversationId",
+        "callerUid",
+        "calleeUid",
+        "participantUids",
+        "callerDeviceId",
+        "calleeDeviceId",
+        "mode",
+        "answerMode",
+        "status",
+        "calleeRinging",
+        "callerVideoEnabled",
+        "calleeVideoEnabled",
+        "offerSdp",
+        "answerSdp",
+        "callerHeartbeatAt",
+        "calleeHeartbeatAt",
+        "connectedAt",
+        "endedAt",
+        "historyMessageId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CallCandidate": {
+      "title": "CallCandidate",
+      "description": "WebRTC ICE candidate trickle document belonging to a CallSession.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderDeviceId": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" }, "maxItems": 2 },
+        "candidate": { "type": "string", "maxLength": 2048 },
+        "sdpMid": { "type": ["string", "null"] },
+        "sdpMLineIndex": { "type": ["integer", "null"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "callId",
+        "senderUid",
+        "senderDeviceId",
+        "participantUids",
+        "candidate",
+        "sdpMid",
+        "sdpMLineIndex",
         "createdAt"
       ]
     }
@@ -343,6 +427,14 @@
     "/conversations/{conversationId}/attachments/{attachmentId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/CloudAttachmentChunk" },
       "description": "Ordered base64 chunks belonging to a conversation attachment."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Authoritative 1:1 voice and video call signaling state."
+    },
+    "/calls/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallCandidate" },
+      "description": "Trickled WebRTC ICE candidates scoped to call participants."
     }
   }
 }

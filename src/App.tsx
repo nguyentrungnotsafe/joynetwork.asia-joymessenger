@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut, type User as FirebaseUser } from 'firebase/auth';
 import { MessageCircle, RefreshCw, Settings, Users, WifiOff } from 'lucide-react';
 import { AuthFlow } from './components/auth/AuthFlow';
+import { CallOverlay } from './components/calls/CallOverlay';
+import { MinimizedCallBar } from './components/calls/MinimizedCallBar';
 import { ChatView } from './components/chat/ChatView';
 import { ConversationDetails } from './components/chat/ConversationDetails';
 import { ContactsView } from './components/contacts/ContactsView';
@@ -10,7 +12,9 @@ import { JoyLogo } from './components/JoyLogo';
 import { NewChatModal } from './components/modals/NewChatModal';
 import { SettingsView } from './components/settings/SettingsView';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useWebRTCCall } from './hooks/useWebRTCCall';
 import { vi } from './i18n/vi';
+import { pauseAllVoicePlayback } from './lib/audioPlaybackBus';
 import { auth } from './lib/firebase';
 import {
   CloudActionError,
@@ -32,10 +36,11 @@ import {
   updateGroupConversationInfo,
   updateMyProfile,
 } from './lib/firestoreChat';
-import { mergePaginatedMessages } from './shared/validation';
+import { isAudioMimeType, mergePaginatedMessages } from './shared/validation';
 import type {
   AttachmentInfo,
   AuthUser,
+  CallMode,
   ChatMessage,
   ContactItem,
   ConversationPreview,
@@ -78,6 +83,8 @@ export default function App() {
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [permissionBanner, setPermissionBanner] = useState('');
+  const [callInterruptNonce, setCallInterruptNonce] = useState(0);
+  const [isVoiceRecording, setIsVoiceRecording] = useState(false);
 
   // PWA update state
   const [needUpdate, setNeedUpdate] = useState(false);
@@ -91,6 +98,40 @@ export default function App() {
 
   const messagesByConvRef = useRef<Record<string, ChatMessage[]>>({});
   messagesByConvRef.current = messagesByConv;
+
+  const isVoiceRecordingRef = useRef(false);
+  isVoiceRecordingRef.current = isVoiceRecording;
+
+  const handleIncomingCallArrived = useCallback(() => {
+    pauseAllVoicePlayback();
+    setCallInterruptNonce((n) => n + 1);
+  }, []);
+
+  const call = useWebRTCCall({
+    currentUser: user,
+    conversations,
+    onIncomingCallArrived: handleIncomingCallArrived,
+  });
+
+  const handleStartCall = useCallback(
+    async (conv: ConversationPreview, mode: CallMode) => {
+      pauseAllVoicePlayback();
+      setCallInterruptNonce((n) => n + 1);
+      await call.startCall(conv, mode);
+    },
+    [call.startCall]
+  );
+
+  // Warn if leaving tab while actively recording an unsent voice message
+  useEffect(() => {
+    if (!isVoiceRecording) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isVoiceRecording]);
 
   useEffect(() => {
     const onSwUpdate = (e: Event) => {
@@ -335,7 +376,8 @@ export default function App() {
 
   const dispatchMessageSend = async (
     optimistic: ChatMessage,
-    attachment?: AttachmentInfo | null
+    attachment?: AttachmentInfo | null,
+    rethrowOnError = false
   ) => {
     if (!user) return;
     try {
@@ -354,6 +396,15 @@ export default function App() {
         ),
       }));
     } catch (err) {
+      if (rethrowOnError) {
+        setPendingByConv((prev) => ({
+          ...prev,
+          [optimistic.conversationId]: (prev[optimistic.conversationId] ?? []).filter(
+            (m) => m.clientMessageId !== optimistic.clientMessageId
+          ),
+        }));
+        throw err;
+      }
       const reason =
         err instanceof CloudActionError ? err.message : !navigator.onLine ? 'Ngoại tuyến' : 'Không thể gửi';
       setPendingByConv((prev) => ({
@@ -372,9 +423,11 @@ export default function App() {
     body: string;
     replyToMessageId?: string | null;
     attachment?: AttachmentInfo | null;
+    clientMessageId?: string;
   }) => {
     if (!user) return;
-    const clientMessageId = generateClientId();
+    const clientMessageId = params.clientMessageId || generateClientId();
+    const isVoice = Boolean(params.attachment && isAudioMimeType(params.attachment.mimeType));
     const convMsgs = [
       ...(messagesByConv[params.conversationId] ?? []),
       ...(pendingByConv[params.conversationId] ?? []),
@@ -392,7 +445,13 @@ export default function App() {
       senderUsername: user.username,
       senderAvatarUrl: user.avatarUrl,
       clientMessageId,
-      kind: params.attachment ? (params.attachment.isImage ? 'image' : 'file') : 'text',
+      kind: params.attachment
+        ? params.attachment.isImage
+          ? 'image'
+          : isVoice
+            ? 'voice'
+            : 'file'
+        : 'text',
       body: params.body.trim(),
       replyTo: replyTarget
         ? {
@@ -417,7 +476,7 @@ export default function App() {
       [params.conversationId]: [...(prev[params.conversationId] ?? []), optimistic],
     }));
 
-    await dispatchMessageSend(optimistic, params.attachment ?? null);
+    await dispatchMessageSend(optimistic, params.attachment ?? null, isVoice);
   };
 
   const handleRetryMessage = async (msg: ChatMessage) => {
@@ -512,6 +571,8 @@ export default function App() {
   }, []);
 
   const handleLogout = async () => {
+    pauseAllVoicePlayback();
+    await call.cleanupForLogout().catch(() => {});
     if (selectedConvId && user && localDrafts[selectedConvId] !== undefined) {
       await updateConversationMemberSettings(selectedConvId, user.id, {
         draftText: localDrafts[selectedConvId],
@@ -639,6 +700,23 @@ export default function App() {
         </div>
       )}
 
+      {/* Compact Active Call Bar when minimized */}
+      {call.activeCall && call.isMinimized && (
+        <MinimizedCallBar
+          activeCall={call.activeCall}
+          peerInfo={call.peerInfo}
+          isCaller={call.isCaller}
+          isReconnecting={call.isReconnecting}
+          durationSec={call.durationSec}
+          isMicMuted={call.isMicMuted}
+          onExpand={() => call.setMinimized(false)}
+          onToggleMute={call.toggleMuteMic}
+          onEndCall={() => {
+            void call.cancelOrEndCall();
+          }}
+        />
+      )}
+
       {/* Main Responsive Layout */}
       <div className="flex-1 min-h-0 flex">
         {/* Left Sidebar */}
@@ -760,9 +838,14 @@ export default function App() {
                     localDrafts[selectedConversation.id] ?? selectedConversation.draftText ?? ''
                   }
                   isOnline={isOnline}
+                  isCallMicActive={call.isMicCapturedByCall}
+                  callInterruptNonce={callInterruptNonce}
                   onDraftChange={handleDraftChange}
                   onBack={handleBackToInbox}
                   onOpenDetails={() => setDetailsOpen((v) => !v)}
+                  onStartCall={(conv, mode) => {
+                    void handleStartCall(conv, mode);
+                  }}
                   onLoadOlder={handleLoadOlder}
                   onSendMessage={handleSendMessage}
                   onRetryMessage={handleRetryMessage}
@@ -772,6 +855,7 @@ export default function App() {
                   onPinMessage={handlePinMessage}
                   onTypingSignal={handleTypingSignal}
                   onMarkRead={handleMarkRead}
+                  onRecordingStateChange={setIsVoiceRecording}
                 />
               </div>
 
@@ -820,6 +904,8 @@ export default function App() {
           await handleSelectConversation(convId);
         }}
       />
+
+      <CallOverlay call={call} />
     </div>
   );
 }
